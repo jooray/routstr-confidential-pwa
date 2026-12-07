@@ -77,7 +77,7 @@ try {
     await useKey(page, "sk-" + "0".repeat(64));
     const r = await send(page, "hello", 60_000);
     const err = r.errors.at(-1) ?? "";
-    /node rejected|401|invalid|api key|unauthor/i.test(err)
+    /node rejected|401|invalid|api key|unauthor|does not accept your key/i.test(err)
       ? ok(`invalid key refused at setup: ${err}`)
       : fail(`expected a setup refusal, got: ${err || JSON.stringify(r.results)}`);
     const log = await page.$$eval("#log div", (d) => d.map((x) => x.textContent));
