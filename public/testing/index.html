@@ -371,7 +371,7 @@ routstrd start --provider https://routstr.cypherpunk.today
 curl -i http://127.0.0.1:8008/v1/chat/completions \
   -H 'content-type: application/json' \
   -H 'x-routstr-verify: confidential' \
-  -d '{"model":"deepseek-v4-flash","max_tokens":200,"stream":true,
+  -d '{"model":"deepseek-v4-1-flash-1214","max_tokens":200,"stream":true,
        "messages":[{"role":"user","content":"Say hi in three words."}]}'</code></pre>
 <p>
 Pick a model the node lists in its offer (<code>https://routstr.cypherpunk.today/v1/confidential/offer?v=3</code>,
@@ -454,7 +454,7 @@ const client = createConfidentialClient({
 });
 
 const stream = await client.chat.completions.create({
-  model: "deepseek-v4-flash",
+  model: "deepseek-v4-1-flash-1214",
   messages: [{ role: "user", content: "Hello" }],
   max_tokens: 512,
   stream: true,
@@ -508,7 +508,7 @@ then depend on your local checkout (for example <code>npm install /path/to/routs
 const res = await fetchConfidential({
   baseUrl: "https://routstr.cypherpunk.today",
   bearer: "sk-…",
-  body: { model: "deepseek-v4-flash", max_tokens: 200, stream: true,
+  body: { model: "deepseek-v4-1-flash-1214", max_tokens: 200, stream: true,
           messages: [{ role: "user", content: "Hello" }] },
   options: {
     trustedHosts: ["api.venice.ai"],

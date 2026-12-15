@@ -4,7 +4,7 @@
 //   node scripts/e2e-prod.mjs smoke            no credential: offer fetch and
 //        verification, model list, PWA (service worker, version.json), and a
 //        session with an invalid key, which the node must refuse at setup.
-//   CONF_TEST_KEY=sk-... [MODEL=deepseek-v4-flash-0731] [MAX_TOKENS=256] node scripts/e2e-prod.mjs live [messages]
+//   CONF_TEST_KEY=sk-... [MODEL=deepseek-v4-1-flash-1214] [MAX_TOKENS=256] node scripts/e2e-prod.mjs live [messages]
 //        a funded key, read from the environment only (never logged): one cold
 //        request (?prewarm=0), then pre-warmed requests; prints the verified
 //        results (timings, proofs, receipt, provider certificate).
@@ -86,7 +86,7 @@ try {
     const key = process.env.CONF_TEST_KEY;
     if (!key) throw new Error("CONF_TEST_KEY is not set");
     const n = Number(process.argv[3] ?? 2);
-    const model = process.env.MODEL ?? "deepseek-v4-flash-0731";
+    const model = process.env.MODEL ?? "deepseek-v4-1-flash-1214";
     const pick = async (page) => {
       // The model picker is a combobox: filter by the id and take the first
       // match (every word must match, so the full id leaves just that model).
