@@ -66,6 +66,7 @@ const K = {
   credentials: "rc:credentials",
   model: "rc:model",
   maxTokens: "rc:max-tokens",
+  maxTokensMoved: "rc:max-tokens-moved",
   prewarm: "rc:prewarm",
   /** The framing towards the provider: "auto", "2" (HTTP/2) or "1.1" (HTTP/2 off). */
   http: "rc:http",
@@ -632,9 +633,12 @@ function layout(): void {
     ),
   );
   // Reasoning models think before answering; 1024 is often used up by the thinking alone.
-  // 1024 was the old default: move it up too.
-  const savedMax = load<number>(K.maxTokens, 4096);
-  $<HTMLInputElement>("max-tokens").value = String(savedMax === 1024 ? 4096 : savedMax);
+  // 1024 was the old default: moved up once, a 1024 set since then stays.
+  if (!load(K.maxTokensMoved, false)) {
+    if (load<number>(K.maxTokens, 4096) === 1024) save(K.maxTokens, 4096);
+    save(K.maxTokensMoved, true);
+  }
+  $<HTMLInputElement>("max-tokens").value = String(load<number>(K.maxTokens, 4096));
   applyMode();
 }
 
@@ -2885,7 +2889,8 @@ async function onSendImage(): Promise<void> {
       { model: c.model, prompt, count: c.count, variant: c.variant.id, aspectRatio: c.aspect },
       { signal: ctrl.signal },
     );
-    ta.value = "";
+    // Not a next prompt typed while this one ran.
+    if (ta.value.trim() === prompt) ta.value = "";
     activeProgress = undefined;
     const tiles: HTMLElement[] = [];
     const warnings = [...out.warnings];
