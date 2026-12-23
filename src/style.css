@@ -388,6 +388,7 @@ label.inline { display: flex; gap: 6px; align-items: center; font-size: 13px; }
   background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 8px; font-size: 14px; box-shadow: var(--shadow);
 }
 .toast:empty { padding: 0; }
+.toast button { margin-left: 8px; background: transparent; color: inherit; border-color: currentColor; }
 
 /* ── narrow: the chat fills the screen, the panel opens over it ────────── */
 @media (max-width: 900px) {

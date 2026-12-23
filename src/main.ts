@@ -3394,6 +3394,8 @@ function onSaveSettings(): void {
   };
   try {
     if (!next.node) throw new Error("enter the node's URL");
+    if (!next.pubkey) throw new Error("enter the node's key");
+    if (!next.trustedHost) throw new Error("enter the provider's host");
     new URL(next.node);
     // The library's own checks, before anything is saved.
     createConfidentialClient({ node: next.node, nodePubkeys: [next.pubkey], trustedHosts: [next.trustedHost] }).close();

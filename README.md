@@ -52,6 +52,10 @@ with a banner, and no request is sent to it.
   - Your key is kept in memory. It goes into `localStorage` only if you tick
     "Remember on this device" (off by default), with a warning. Closing a
     tab that holds a funded, unremembered key asks for confirmation.
+  - Until they are settled, unpaid Lightning invoices and withdrawn Cashu
+    tokens are kept in `localStorage` even without "Remember", so a closed tab
+    does not lose the money; the wallet says so next to each. A paid invoice
+    whose key is not remembered stays until you confirm that you saved the key.
 - **Costs, in plain language**, all read from the signed offer:
   - The cost per message (usage × signed rates).
   - The balance each model needs: the node reserves the worst case while a
@@ -152,6 +156,8 @@ node scripts/update-test.mjs        # automatic update: build A, open, build B, 
 node scripts/wallet-test.mjs        # fake nodes: keys per node URL, one poll per invoice, a different paid key
                                     # offered not swapped, withdraw waits for reserved = 0, an update reload
                                     # keeps the in-memory key/token/invoices, oversized body refused
+node scripts/regression-test.mjs    # fake nodes: no key, token, invoice or message is lost (two tabs, closed tab,
+                                    # expiry, running answer, wrong settings, node down)
 node scripts/image-ui-test.mjs      # fake node: image mode controls and setup
 node scripts/ux-test.mjs            # layout and interaction: scrolling with an answer, edit and resend, the phone's panel,
                                     # names and sizes of controls, nothing off the screen at 320 to 1024 px

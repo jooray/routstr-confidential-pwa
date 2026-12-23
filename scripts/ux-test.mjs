@@ -27,7 +27,7 @@ async function open(opts, key = true) {
   // Only this server, the signed offer and the model list are real.
   await page.route(/^https:/, (route) => {
     const { origin, pathname } = new URL(route.request().url());
-    if (origin === NODE && (pathname === "/v1/confidential/offer" || pathname === "/v1/models")) return route.continue();
+    if (origin === NODE && (pathname === "/v1/confidential/offer" || pathname === "/v1/models")) return route.fallback();
     if (pathname === "/v1/balance/info") return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ balance: 300_000, reserved: 0 }) });
     return route.abort();
   });
