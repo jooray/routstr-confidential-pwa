@@ -70,7 +70,7 @@ with a banner, and no request is sent to it.
   the prompt is local and unencrypted; delete images from the gallery (or
   clear the site's data) to remove it.
 - **Image input** for vision models (the node's model list says which; the
-  **Image** button, or paste an image). The image is downscaled to at most
+  picture button next to the message box, or paste an image). The image is downscaled to at most
   1568 px, re-encoded as JPEG and sent as a data URI inside the encrypted
   request, so the node never sees it and no image host is contacted. The
   provider bills it as input tokens, which the receipt shows; it is re-sent
@@ -153,6 +153,9 @@ node scripts/wallet-test.mjs        # fake nodes: keys per node URL, one poll pe
                                     # offered not swapped, withdraw waits for reserved = 0, an update reload
                                     # keeps the in-memory key/token/invoices, oversized body refused
 node scripts/image-ui-test.mjs      # fake node: image mode controls and setup
+node scripts/ux-test.mjs            # layout and interaction: scrolling with an answer, edit and resend, the phone's panel,
+                                    # names and sizes of controls, nothing off the screen at 320 to 1024 px
+node scripts/models-test.mjs        # model picker: filter, keyboard, choice kept over a reload (reads the node's offer)
 CONF_TEST_KEY=sk-… node scripts/e2e-prod.mjs live 2
                                     # funded key from the environment (never logged): one cold request,
                                     # then pre-warmed ones; prints verified timings, proofs, receipt, certificate

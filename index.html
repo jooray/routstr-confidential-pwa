@@ -2,21 +2,23 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
     <meta
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https: wss: http://localhost:* ws://localhost:* http://127.0.0.1:* ws://127.0.0.1:* http://*.onion:* ws://*.onion:*; img-src 'self' data: blob:; frame-src https://player.vimeo.com; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; form-action 'none'"
     />
     <meta name="referrer" content="no-referrer" />
     <meta name="rc-assets-sha256" content="__ASSETS_SHA256__" />
-    <meta name="theme-color" content="#0f1720" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#121922" media="(prefers-color-scheme: dark)" />
+    <meta name="description" content="Chat with an AI through a Routstr node that cannot read your messages. Your browser checks every step." />
     <title>Confidential Chat</title>
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="icon" href="./icons/icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="./icons/icon-192.png" />
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app"><noscript>Confidential Chat encrypts and checks everything in your browser, so it needs JavaScript.</noscript></div>
     <script type="module" src="./src/main.ts"></script>
   </body>
 </html>

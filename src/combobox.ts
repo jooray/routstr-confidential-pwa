@@ -5,12 +5,15 @@
 export interface ComboItem {
   id: string;
   label: string;
+  /** Small text after the name (what tells two same-named items apart, a capability). */
+  note?: string;
   detail?: string;
 }
 
 export interface Combobox {
   el: HTMLElement;
   setItems(items: ComboItem[], selectedId: string): void;
+  setPlaceholder(text: string): void;
   get value(): string;
 }
 
@@ -49,7 +52,7 @@ export function combobox(opts: { id: string; ariaLabel: string; onPick: (id: str
   function render(): void {
     const terms = filtering ? input.value.toLowerCase().split(/\s+/).filter(Boolean) : [];
     shown = items.filter((i) => {
-      const hay = `${i.label} ${i.id}`.toLowerCase();
+      const hay = `${i.label} ${i.id} ${i.note ?? ""}`.toLowerCase();
       return terms.every((t) => hay.includes(t));
     });
     if (active >= shown.length) active = shown.length - 1;
@@ -65,6 +68,12 @@ export function combobox(opts: { id: string; ariaLabel: string; onPick: (id: str
             const name = document.createElement("span");
             name.textContent = i.label;
             li.append(name);
+            if (i.note) {
+              const s = document.createElement("span");
+              s.className = "note";
+              s.textContent = i.note;
+              li.append(s);
+            }
             if (i.detail) {
               const d = document.createElement("span");
               d.className = "detail";
@@ -78,7 +87,7 @@ export function combobox(opts: { id: string; ariaLabel: string; onPick: (id: str
             });
             return li;
           })
-        : [Object.assign(document.createElement("li"), { className: "empty", textContent: "No matching model" })]),
+        : [Object.assign(document.createElement("li"), { className: "empty", textContent: items.length ? "No matching model" : "No models" })]),
     );
     if (active >= 0) input.setAttribute("aria-activedescendant", `${opts.id}-opt-${active}`);
     else input.removeAttribute("aria-activedescendant");
@@ -148,6 +157,9 @@ export function combobox(opts: { id: string; ariaLabel: string; onPick: (id: str
       selected = selectedId;
       if (list.hidden) showSelected();
       else render();
+    },
+    setPlaceholder(text: string) {
+      input.placeholder = text;
     },
     get value() {
       return selected;

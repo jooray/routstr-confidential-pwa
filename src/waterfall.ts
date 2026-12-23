@@ -55,13 +55,15 @@ export function waterfall(spans: TimingSpan[], opts: { ttftMs?: number; numbers:
   // axis
   const axis = div("wf-row wf-axis");
   const axisTrack = div("wf-track");
-  const step = tickStep(range, opts.large ? 12 : 7);
+  // The large chart on a phone has no more room than the panel's.
+  const wide = opts.large === true && innerWidth > 700;
+  const step = tickStep(range, wide ? 12 : 7);
   const ticks: number[] = [];
   for (let t = Math.ceil(lo / step) * step; t <= hi + 1e-9; t += step) ticks.push(Math.round(t));
   ticks.forEach((t, i) => {
     // skip labels that would collide with the edges; the grid line stays
     const edge = (t - lo) / range;
-    const show = (opts.large || i % 2 === 0 || t === 0) && edge > 0.04 && edge < 0.96;
+    const show = (wide || i % 2 === 0 || t === 0) && edge > 0.04 && edge < 0.96;
     axisTrack.append(div("wf-tick", `left:${pct(t)}`, show ? tickLabel(t) : ""));
   });
   axis.append(div("wf-label"), axisTrack);
@@ -97,9 +99,13 @@ export function waterfall(spans: TimingSpan[], opts: { ttftMs?: number; numbers:
     row.append(label, track);
     body.append(row);
   }
-  // markers span the whole body
+  // the grid lies behind the bars, the markers in front; both span the whole body
+  const grid = div("wf-markers");
+  for (const t of ticks) if (t !== 0) grid.append(div("wf-grid", `left:${pct(t)}`));
+  const gridLayer = div("wf-marker-layer behind");
+  gridLayer.append(div("wf-label"), grid);
+  body.prepend(gridLayer);
   const markers = div("wf-markers");
-  for (const t of ticks) if (t !== 0) markers.append(div("wf-grid", `left:${pct(t)}`));
   const sent = div("wf-marker sent", `left:${pct(0)}`);
   sent.title = "request sent";
   markers.append(sent);

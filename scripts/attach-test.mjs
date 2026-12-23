@@ -5,7 +5,7 @@
 import { chromium } from "playwright";
 import { PREFIX, serveDist } from "./serve-dist.mjs";
 
-const PORT = 4176;
+const PORT = 4180;
 const server = await serveDist(PORT);
 const browser = await chromium.launch();
 let failed = false;
@@ -31,17 +31,19 @@ async function open(model) {
   page.on("pageerror", (e) => say(false, `pageerror ${e.message}`));
   await page.addInitScript((m) => localStorage.setItem("rc:model", JSON.stringify(m)), model);
   await page.goto(`http://127.0.0.1:${PORT}${PREFIX}?prewarm=0`);
-  await page.waitForFunction(() => /offer (verified|rejected)/.test(document.getElementById("offer-pill")?.textContent ?? ""), null, { timeout: 30_000 });
+  await page.waitForFunction(() => /offer (verified|rejected)|node (unreachable|outdated)/.test(document.getElementById("offer-pill")?.textContent ?? ""), null, { timeout: 30_000 });
   await page.waitForTimeout(1500); // the model list (input_modalities)
   return page;
 }
 try {
   const text = await open("deepseek-v4-flash");
-  say(await text.$eval("#attach", (b) => b.disabled), "attach is off for a text-only model");
+  say((await text.getAttribute("#attach", "aria-disabled")) === "true", "attach is off for a text-only model");
+  await text.click("#attach", { force: true }); // force: Playwright waits for aria-disabled to clear
+  say(/does not accept images/.test((await text.textContent(".toast")) ?? ""), "a tap on it says why");
   await text.close();
 
   const page = await open("mistral-small-3-2-24b-instruct");
-  say(!(await page.$eval("#attach", (b) => b.disabled)), "attach is on for a vision model");
+  say((await page.getAttribute("#attach", "aria-disabled")) === "false", "attach is on for a vision model");
   await page.setInputFiles("#attach-input", [await png(page, 2000, 1200)]);
   await page.waitForSelector(".attachment img");
   say(await page.isVisible("#attachments"), "strip shown with an attachment");
