@@ -77,6 +77,8 @@ const K = {
   imgAspect: "rc:img-aspect",
   imgCount: "rc:img-count",
   meteredWarned: "rc:metered-warned",
+  /** Lightning invoices until the node says they expired, or the key they paid for is safe. */
+  invoices: "rc:invoices",
   /** Keys that are not in use but may hold funds, until the user takes or forgets each (only with "remember"). */
   keyOffers: "rc:key-offers",
   /** Withdrawn Cashu tokens the user has not confirmed as saved yet. */
@@ -119,7 +121,7 @@ function changeList(k: string, change: (list: unknown[]) => unknown[]): boolean 
 const SK = {
   /** In-memory wallet state written right before an automatic update reload, restored (and removed) at boot. */
   stash: "rc:reload-stash",
-  /** Lightning invoices still waiting for payment. */
+  /** Lightning invoices local storage did not take (and those of versions up to 0.2.24). */
   invoices: "rc:invoices",
   /** The conversation's text, written right before an automatic update reload, restored (and removed) at boot. */
   turns: "rc:reload-turns",
@@ -266,6 +268,7 @@ const STASH_TURNS_BYTES = 1024 * 1024;
 function stashForReload(): void {
   autoReloading = true;
   ssave(SK.stash, { keys: nodeKeys, refundTokens: refundTokens.map((t) => t.token), keyOffers });
+  if (unsavedInvoices.size) ssave(SK.invoices, invoices.filter((i) => unsavedInvoices.has(i.id)));
   // Separate from the wallet state: a conversation too large for the tab's
   // storage must not cost the keys.
   const t = stashTurns();
@@ -1415,6 +1418,9 @@ function hostOf(url: string): string {
   }
 }
 
+/** When the "Open in wallet" link was last used: it leaves for an app, not for another page. */
+let openedWalletAt = 0;
+
 /** What to tell the user about a new funded key: copy it, and whether it is stored. */
 function fundedKeyNotice(what: string): string {
   return remember && nodeKeys[activeNode] === storedKeys()[activeNode]
@@ -1496,6 +1502,7 @@ function setRemember(on: boolean): void {
   }
   save(K.remember, remember);
   renderKeyOffers();
+  settleInvoices();
 }
 
 // Another tab of this app stored a key, or changed "remember".
@@ -1537,9 +1544,14 @@ async function walletOp<T>(f: () => Promise<T>): Promise<T> {
 }
 
 // Lightning invoices: each one is polled on its own, bound to the node it was
-// created at, and kept in sessionStorage so that a reload of this tab still
-// collects a payment. A paid invoice whose key differs from the key in use is
-// shown with a choice; it never replaces the current key silently.
+// created at. Its id is the only way to a new key it pays for, so it is kept
+// in local storage: the browser may drop this tab while the user pays in
+// another app. It goes when the node says it expired, when a top-up is paid,
+// when the new key is stored, or when the user says so. With "remember" off
+// the paid key itself is not stored: the invoice stays, and brings the key
+// back after a reload, until the user confirms the key is saved. A paid
+// invoice whose key differs from the key in use is shown with a choice; it
+// never replaces the current key silently.
 
 interface PendingInvoice {
   id: string;
@@ -1551,23 +1563,40 @@ interface PendingInvoice {
   created: number;
   /** Created as a top-up of the key then in use (otherwise it creates a new key). */
   topup: boolean;
+  /** Paid; kept because the key it gave is not stored. */
+  paid?: boolean;
 }
 const MAX_INVOICES = 5;
 const INVOICE_POLL_MS = 3000;
-let invoices: PendingInvoice[] = sload<unknown[]>(SK.invoices, []).filter(
-  (i): i is PendingInvoice =>
-    !!i && typeof i === "object" && typeof (i as PendingInvoice).id === "string" && typeof (i as PendingInvoice).node === "string" &&
-    typeof (i as PendingInvoice).bolt11 === "string" && typeof (i as PendingInvoice).amountSats === "number" &&
-    typeof (i as PendingInvoice).expiresAt === "number" && typeof (i as PendingInvoice).created === "number",
-);
+/** After its expiry (by this device's clock) an invoice is still asked about, this often. */
+const INVOICE_LATE_POLL_MS = 60_000;
+const isInvoice = (i: unknown): i is PendingInvoice =>
+  !!i && typeof i === "object" && typeof (i as PendingInvoice).id === "string" && typeof (i as PendingInvoice).node === "string" &&
+  typeof (i as PendingInvoice).bolt11 === "string" && typeof (i as PendingInvoice).amountSats === "number" &&
+  typeof (i as PendingInvoice).expiresAt === "number" && typeof (i as PendingInvoice).created === "number";
 const invoicePolls = new Map<string, ReturnType<typeof setInterval>>();
+/** The keys that paid invoices gave (invoice id → key), in memory only. */
+const invoiceKeys = new Map<string, string>();
+/** Invoices local storage did not take: they are only in this tab. */
+const unsavedInvoices = new Set<string>();
 
-function saveInvoices(): void {
-  ssave(SK.invoices, invoices.length ? invoices : undefined);
+function saveInvoice(inv: PendingInvoice): void {
+  if (changeList(K.invoices, (l) => [...l.filter((i) => !isInvoice(i) || i.id !== inv.id), inv])) unsavedInvoices.delete(inv.id);
+  else unsavedInvoices.add(inv.id);
+}
+let invoices: PendingInvoice[] = [];
+{
+  // This tab's own (an earlier version's, or what local storage did not take), then the stored ones.
+  const own = sload<unknown>(SK.invoices, []);
+  if (Array.isArray(own)) invoices = own.filter(isInvoice);
+  for (const inv of invoices) saveInvoice(inv);
+  if (!unsavedInvoices.size) ssave(SK.invoices, undefined);
+  invoices.push(...loadList(K.invoices).filter(isInvoice).filter((i) => !invoices.some((x) => x.id === i.id)));
 }
 
 function invoiceBoxes(): HTMLElement[] {
   return invoices.map((inv) => {
+    if (inv.paid) return paidInvoiceBox(inv);
     // The invoice is the node's text: one a QR code cannot hold must not stop
     // the panel from rendering (it is still there to copy).
     let qrSrc: string | undefined;
@@ -1585,14 +1614,61 @@ function invoiceBoxes(): HTMLElement[] {
       qrSrc
         ? h("div", { class: "qr" }, h("img", { src: qrSrc, alt: "Lightning invoice QR code" }))
         : h("p", { class: "warnbox" }, "This invoice cannot be shown as a QR code."),
-      h("div", { class: "row" }, h("a", { href: `lightning:${inv.bolt11}` }, "Open in wallet"), h("button", { type: "button", onclick: () => copy(inv.bolt11, "Invoice copied") }, "Copy invoice")),
+      h("div", { class: "row" }, h("a", { href: `lightning:${inv.bolt11}`, onclick: () => (openedWalletAt = Date.now()) }, "Open in wallet"), h("button", { type: "button", onclick: () => copy(inv.bolt11, "Invoice copied") }, "Copy invoice"), h("button", { type: "button", class: "secondary", onclick: () => void cancelInvoice(inv) }, "Cancel")),
       h(
         "p",
         { class: "muted" },
         `${inv.amountSats} sat${inv.topup ? " top-up" : ", new key"}${inv.node !== activeNode ? ` at ${hostOf(inv.node)}` : ""} · waiting for payment…`,
       ),
+      h(
+        "p",
+        { class: "muted" },
+        unsavedInvoices.has(inv.id)
+          ? "This browser did not store the invoice: keep this tab open until it is paid."
+          : "The invoice is kept in this browser's local storage until it is paid or expires, so you may close this tab.",
+      ),
     );
   });
+}
+
+/** A paid invoice whose new key is not stored ("remember" is off): it can bring the key back after a reload. */
+function paidInvoiceBox(inv: PendingInvoice): HTMLElement {
+  const key = invoiceKeys.get(inv.id);
+  return h(
+    "div",
+    { class: "invoice warnbox" },
+    h(
+      "p",
+      {},
+      `Paid: ${inv.amountSats} sat${inv.node !== activeNode ? ` at ${hostOf(inv.node)}` : ""}. The new key is only in this tab's memory. `,
+      "The invoice stays in this browser's local storage and brings the key back after a reload; anyone who reads it there can get the key. Remove it once you have saved the key.",
+    ),
+    h(
+      "div",
+      { class: "row" },
+      key ? h("button", { type: "button", onclick: () => copy(key, "Key copied") }, "Copy key") : null,
+      h("button", { type: "button", class: "secondary", onclick: () => endInvoice(inv.id) }, "I saved the key"),
+    ),
+  );
+}
+
+/** Forget an unpaid invoice: only after asking the node, which may have the payment already. */
+async function cancelInvoice(inv: PendingInvoice): Promise<void> {
+  await pollInvoice(inv, true);
+  if (!invoices.some((i) => i.id === inv.id && !i.paid)) return;
+  if (!confirm("Forget this invoice? If you already paid it, wait instead: once forgotten, its payment cannot be collected here.")) return;
+  endInvoice(inv.id);
+}
+
+/** Paid invoices whose key is stored by now have done their job. */
+function settleInvoices(): void {
+  const stored = new Set([...Object.values(storedKeys()), ...loadList(K.keyOffers).filter(isKeyOffer).map((o) => o.key)]);
+  for (const inv of [...invoices]) if (inv.paid && stored.has(invoiceKeys.get(inv.id) ?? "")) endInvoice(inv.id);
+}
+
+/** The user gave this key up, or the node emptied it: its invoice has nothing to bring back. */
+function endInvoicesOf(key: string): void {
+  for (const inv of [...invoices]) if (inv.paid && invoiceKeys.get(inv.id) === key) endInvoice(inv.id);
 }
 
 function renderInvoices(): void {
@@ -1603,40 +1679,60 @@ function endInvoice(id: string): void {
   const t = invoicePolls.get(id);
   if (t) clearInterval(t);
   invoicePolls.delete(id);
+  invoiceKeys.delete(id);
+  unsavedInvoices.delete(id);
   invoices = invoices.filter((i) => i.id !== id);
-  saveInvoices();
+  changeList(K.invoices, (l) => l.filter((i) => !isInvoice(i) || i.id !== id));
   renderInvoices();
+}
+
+const invoiceAsked = new Map<string, Promise<void>>();
+/**
+ * Ask the node about an invoice. Only the node's word ends one: a payment may
+ * have arrived while this tab was frozen, and this device's clock may be off.
+ */
+function pollInvoice(inv: PendingInvoice, now = false): Promise<void> {
+  const running = invoiceAsked.get(inv.id);
+  if (running) return running;
+  if (!now && !invoicePolls.has(inv.id)) return Promise.resolve();
+  const ask = (async () => {
+    const st = await new NodeApi(inv.node).lightningStatus(inv.id);
+    if (!invoices.includes(inv)) return;
+    if (st.status === "expired") {
+      endInvoice(inv.id);
+      toast(`The Lightning invoice for ${inv.amountSats} sat expired`);
+    } else if (st.status === "paid") {
+      const t = invoicePolls.get(inv.id);
+      if (t) clearInterval(t);
+      invoicePolls.delete(inv.id);
+      const key = st.api_key ?? undefined;
+      if (key) {
+        // Kept until the key is stored or the user has saved it.
+        invoiceKeys.set(inv.id, key);
+        inv.paid = true;
+        saveInvoice(inv);
+      } else endInvoice(inv.id);
+      receiveKey(inv.node, key, st.amount_sats ?? inv.amountSats);
+      settleInvoices();
+      renderInvoices();
+    }
+  })()
+    .catch(() => undefined) // the node did not answer: asked again later
+    .finally(() => invoiceAsked.delete(inv.id));
+  invoiceAsked.set(inv.id, ask);
+  return ask;
 }
 
 function watchInvoice(inv: PendingInvoice): void {
   if (invoicePolls.has(inv.id)) return;
-  const nodeApi = new NodeApi(inv.node);
-  let inFlight = false;
-  const poll = async () => {
-    if (inFlight || !invoicePolls.has(inv.id)) return;
-    if (Date.now() > inv.expiresAt * 1000 || Date.now() - inv.created > 3_600_000) {
-      endInvoice(inv.id);
-      toast(`The Lightning invoice for ${inv.amountSats} sat expired`);
-      return;
-    }
-    inFlight = true;
-    try {
-      const st = await nodeApi.lightningStatus(inv.id);
-      if (!invoicePolls.has(inv.id)) return;
-      if (st.status === "paid") {
-        endInvoice(inv.id);
-        receiveKey(inv.node, st.api_key ?? undefined, st.amount_sats ?? inv.amountSats);
-      } else if (st.status === "expired") {
-        endInvoice(inv.id);
-        toast(`The Lightning invoice for ${inv.amountSats} sat expired`);
-      }
-    } catch {
-      /* keep polling */
-    } finally {
-      inFlight = false;
-    }
+  let last = 0;
+  const poll = () => {
+    if (Date.now() > inv.expiresAt * 1000 && Date.now() - last < INVOICE_LATE_POLL_MS) return;
+    last = Date.now();
+    void pollInvoice(inv);
   };
-  invoicePolls.set(inv.id, setInterval(() => void poll(), INVOICE_POLL_MS));
+  invoicePolls.set(inv.id, setInterval(poll, INVOICE_POLL_MS));
+  poll();
 }
 
 /** A paid invoice's key: the current one is topped up; a different one is offered, never swapped in. */
@@ -1664,6 +1760,10 @@ function keyOfferBoxes(): HTMLElement[] {
     const drop = () => {
       dropKeyOffer(o);
       renderKeyOffers();
+    };
+    const forget = () => {
+      endInvoicesOf(o.key);
+      drop();
     };
     const at = o.node !== activeNode ? ` at ${hostOf(o.node)}` : "";
     return h(
@@ -1694,7 +1794,7 @@ function keyOfferBoxes(): HTMLElement[] {
           },
           o.other ? "Use this key" : "Use the new key",
         ),
-        h("button", { type: "button", class: "secondary", onclick: drop }, o.other ? "Forget it" : "Keep the current key"),
+        h("button", { type: "button", class: "secondary", onclick: forget }, o.other ? "Forget it" : "Keep the current key"),
       ),
     );
   });
@@ -1707,7 +1807,7 @@ function renderKeyOffers(): void {
 async function onLightning(): Promise<void> {
   const amount = Math.trunc(Number($<HTMLInputElement>("ln-amount").value));
   if (!(amount > 0)) return toast("Enter an amount in sats");
-  if (invoices.length >= MAX_INVOICES) return toast(`${MAX_INVOICES} invoices are already waiting for payment`);
+  if (invoices.filter((i) => !i.paid).length >= MAX_INVOICES) return toast(`${MAX_INVOICES} invoices are already waiting for payment: cancel one first`);
   takeStoredKeys();
   const node = activeNode;
   const nodeApi = api;
@@ -1734,7 +1834,7 @@ async function onLightning(): Promise<void> {
       topup: key !== undefined,
     };
     invoices.push(pending);
-    saveInvoices();
+    saveInvoice(pending);
     renderInvoices();
     watchInvoice(pending);
   } catch (e) {
@@ -1860,6 +1960,7 @@ async function onRefund(): Promise<void> {
       if (typeof r.token === "string") {
         addRefundToken(r.token);
         renderRefundTokens();
+        endInvoicesOf(key);
         status("Withdrawn: the token is at the top of the wallet.", "check");
       } else {
         document.getElementById("refund-out")?.replaceChildren(h("p", { class: "check" }, "Withdrawal sent."), h("pre", {}, JSON.stringify(r, null, 2)));
@@ -2884,7 +2985,7 @@ async function restart(): Promise<void> {
 
 window.addEventListener("beforeunload", (e) => {
   // An automatic update reload has stashed everything below for this tab.
-  if (autoReloading) return;
+  if (autoReloading || Date.now() - openedWalletAt < 1000) return;
   // A request in flight is lost with the page and may be charged in full; a
   // wallet operation's answer is a key or a token.
   if (busy || walletOps > 0) return e.preventDefault();
@@ -2892,7 +2993,7 @@ window.addEventListener("beforeunload", (e) => {
   const stored = storedKeys();
   const keyOnlyHere = Object.entries(nodeKeys).some(([n, k]) => stored[n] !== k && !(n === activeNode && balance?.balance === 0));
   const listed = loadList(K.keyOffers);
-  if (keyOnlyHere || refundTokens.some((t) => t.unsaved) || keyOffers.some((o) => !listed.some(sameKey(o))) || invoices.length) e.preventDefault();
+  if (keyOnlyHere || refundTokens.some((t) => t.unsaved) || keyOffers.some((o) => !listed.some(sameKey(o))) || unsavedInvoices.size) e.preventDefault();
 });
 
 testHook();
