@@ -77,6 +77,8 @@ const K = {
   imgAspect: "rc:img-aspect",
   imgCount: "rc:img-count",
   meteredWarned: "rc:metered-warned",
+  /** Withdrawn Cashu tokens the user has not confirmed as saved yet. */
+  refundTokens: "rc:refund-tokens",
 };
 
 function load<T>(k: string, d: T): T {
@@ -87,13 +89,28 @@ function load<T>(k: string, d: T): T {
     return d;
   }
 }
-function save(k: string, v: unknown): void {
+/** False when the browser did not keep it (storage blocked or full). */
+function save(k: string, v: unknown): boolean {
   try {
     if (v === undefined) localStorage.removeItem(k);
     else localStorage.setItem(k, JSON.stringify(v));
+    return true;
   } catch {
-    /* storage unavailable */
+    return false;
   }
+}
+/**
+ * Add or remove items of a list in local storage. Other tabs of this app share
+ * it, so the list is read again for every change, never written from this
+ * tab's copy.
+ */
+function loadList(k: string): unknown[] {
+  const v = load<unknown>(k, []);
+  return Array.isArray(v) ? v : [];
+}
+function changeList(k: string, change: (list: unknown[]) => unknown[]): boolean {
+  const list = change(loadList(k));
+  return save(k, list.length ? list : undefined);
 }
 
 /** Tab-scoped state (sessionStorage): it survives a reload of this tab, nothing else. */
@@ -159,8 +176,28 @@ interface KeyOffer {
   key: string;
   amountSats: number;
 }
-/** A Cashu token from Withdraw, shown until the user says it is saved. */
-let refundToken: string | undefined;
+/**
+ * Cashu tokens from Withdraw, shown until the user says each is saved. The
+ * token is the money, so it goes to local storage the moment it arrives (also
+ * with "remember" off, and the wallet says so) and leaves it on "I saved it".
+ */
+interface RefundToken {
+  token: string;
+  /** Local storage did not take it: it is only in this tab. */
+  unsaved?: boolean;
+}
+let refundTokens: RefundToken[] = loadList(K.refundTokens)
+  .filter((t): t is string => typeof t === "string" && t.length > 0)
+  .map((token) => ({ token }));
+function addRefundToken(token: string): void {
+  if (refundTokens.some((t) => t.token === token)) return;
+  const saved = changeList(K.refundTokens, (l) => (l.includes(token) ? l : [...l, token]));
+  refundTokens.push(saved ? { token } : { token, unsaved: true });
+}
+function dropRefundToken(token: string): void {
+  refundTokens = refundTokens.filter((t) => t.token !== token);
+  changeList(K.refundTokens, (l) => l.filter((t) => t !== token));
+}
 let keyOffers: KeyOffer[] = [];
 /** Set once an automatic reload has stashed the state: the unload guard then stays quiet. */
 let autoReloading = false;
@@ -178,11 +215,14 @@ const STASH_TURNS_BYTES = 1024 * 1024;
         !!t && (t.role === "user" || t.role === "assistant") && typeof t.content === "string" && t.content.length > 0,
     );
   }
-  const s = sload<{ keys?: unknown; refundToken?: unknown; keyOffers?: unknown } | undefined>(SK.stash, undefined);
+  const s = sload<{ keys?: unknown; refundToken?: unknown; refundTokens?: unknown; keyOffers?: unknown } | undefined>(SK.stash, undefined);
   ssave(SK.stash, undefined);
   if (s && typeof s === "object") {
     for (const [n, k] of Object.entries(stringMap(s.keys))) nodeKeys[n] ??= k;
-    if (typeof s.refundToken === "string" && s.refundToken) refundToken = s.refundToken;
+    // `refundToken`: the one token versions up to 0.2.24 stashed.
+    for (const t of [s.refundToken, ...(Array.isArray(s.refundTokens) ? s.refundTokens : [])]) {
+      if (typeof t === "string" && t) addRefundToken(t);
+    }
     if (Array.isArray(s.keyOffers)) {
       keyOffers = s.keyOffers.filter(
         (o): o is KeyOffer => !!o && typeof o.node === "string" && typeof o.key === "string" && typeof o.amountSats === "number",
@@ -193,7 +233,7 @@ const STASH_TURNS_BYTES = 1024 * 1024;
 /** Before an automatic update reload: keep in this tab what lives only in memory. */
 function stashForReload(): void {
   autoReloading = true;
-  ssave(SK.stash, { keys: nodeKeys, refundToken, keyOffers });
+  ssave(SK.stash, { keys: nodeKeys, refundTokens: refundTokens.map((t) => t.token), keyOffers });
   // Separate from the wallet state: a conversation too large for the tab's
   // storage must not cost the keys.
   const t = stashTurns();
@@ -1651,9 +1691,7 @@ function onPasteKey(): void {
 }
 
 function refundTokenBox(): HTMLElement[] {
-  if (!refundToken) return [];
-  const token = refundToken;
-  return [
+  return refundTokens.map(({ token, unsaved }) =>
     h(
       "div",
       { class: "warnbox" },
@@ -1669,15 +1707,26 @@ function refundTokenBox(): HTMLElement[] {
             type: "button",
             class: "secondary",
             onclick: () => {
-              refundToken = undefined;
-              document.getElementById("refund-token")?.replaceChildren();
+              dropRefundToken(token);
+              renderRefundTokens();
             },
           },
           "I saved it",
         ),
       ),
+      h(
+        "p",
+        { class: "muted" },
+        unsaved
+          ? "This browser did not store it: it is lost when this tab closes."
+          : "Until you press \"I saved it\", it is kept in this browser's local storage, also when the key is not remembered. Anyone who reads it can spend it.",
+      ),
     ),
-  ];
+  );
+}
+
+function renderRefundTokens(): void {
+  document.getElementById("refund-token")?.replaceChildren(...refundTokenBox());
 }
 
 /** Longest wait for the node to release a pre-warmed session's reservation before a withdraw. */
@@ -1714,8 +1763,8 @@ async function onRefund(): Promise<void> {
       status("Withdrawing…");
       const r = await nodeApi.refund(key, ln);
       if (typeof r.token === "string") {
-        refundToken = r.token;
-        document.getElementById("refund-token")?.replaceChildren(...refundTokenBox());
+        addRefundToken(r.token);
+        renderRefundTokens();
         status("Withdrawn: the token is at the top of the wallet.", "check");
       } else {
         document.getElementById("refund-out")?.replaceChildren(h("p", { class: "check" }, "Withdrawal sent."), h("pre", {}, JSON.stringify(r, null, 2)));
@@ -2745,7 +2794,7 @@ window.addEventListener("beforeunload", (e) => {
   // wallet operation's answer is a key or a token.
   if (busy || walletOps > 0) return e.preventDefault();
   const fundedKeyOnlyHere = credential && !remember && balance && balance.balance > 0;
-  if (fundedKeyOnlyHere || refundToken || keyOffers.length || invoices.length) e.preventDefault();
+  if (fundedKeyOnlyHere || refundTokens.some((t) => t.unsaved) || keyOffers.length || invoices.length) e.preventDefault();
 });
 
 testHook();
