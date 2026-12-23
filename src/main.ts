@@ -1335,8 +1335,8 @@ function renderEstimate(): void {
   const p = currentModel();
   const el = document.getElementById("estimate");
   if (!el || !p) return;
-  const prompt = ($<HTMLTextAreaElement>("prompt")?.value ?? "") + turns.map((t) => t.content).join("");
-  const images = attachments.length + turns.reduce((n, t) => n + (t.images?.length ?? 0), 0);
+  const prompt = ($<HTMLTextAreaElement>("prompt")?.value ?? "") + turns.map((t) => (t.error ? "" : t.content)).join("");
+  const images = attachments.length + turns.reduce((n, t) => n + (t.error ? 0 : t.images?.length ?? 0), 0);
   const inTok = roughTokens(prompt) + 20 + images * IMAGE_TOKENS_GUESS;
   const mt = maxTokens();
   const typical = costMsat(p.rates, { prompt_tokens: inTok, completion_tokens: Math.min(mt, 300) }, p.sessionFeeMsat);
@@ -1356,7 +1356,7 @@ function renderEstimate(): void {
     (p.sessionFeeMsat ? ` · session fee ${formatSats(p.sessionFeeMsat)} once per connection` : "") +
     (p.rateSurchargePct ? ` · rates incl. ${p.rateSurchargePct}% surcharge` : "");
   el.classList.remove("too-large");
-  const size = attachments.length || turns.some((t) => t.images?.length) ? roughBodyBytes() : 0;
+  const size = attachments.length || turns.some((t) => !t.error && t.images?.length) ? roughBodyBytes() : 0;
   if (size > BODY_LIMIT) {
     el.textContent = tooLargeText(size);
     el.classList.add("too-large");
@@ -2009,7 +2009,7 @@ function bodyBytes(body: unknown): number {
 function roughBodyBytes(): number {
   const prompt = (document.getElementById("prompt") as HTMLTextAreaElement | null)?.value ?? "";
   let n = 512 + prompt.length * 1.1;
-  for (const t of turns) n += 64 + t.content.length * 1.1 + (t.images ?? []).reduce((a, u) => a + u.length + 64, 0);
+  for (const t of turns) if (!t.error) n += 64 + t.content.length * 1.1 + (t.images ?? []).reduce((a, u) => a + u.length + 64, 0);
   for (const u of attachments) n += u.length + 64;
   return n;
 }
@@ -2033,6 +2033,7 @@ function clearChat(): void {
   $("messages").replaceChildren(emptyState());
   renderSide();
   renderEstimate();
+  idle();
 }
 
 function addTurn(role: Turn["role"], content: string, images?: string[]): Turn {
@@ -2081,7 +2082,7 @@ async function onSend(e: Event): Promise<void> {
   const p = currentModel();
   if (!p) return toast("No confidential model available");
   if (!credential) return toast("Fund the wallet first (Lightning or Cashu)");
-  const withImages = attachments.length > 0 || turns.some((t) => t.images?.length);
+  const withImages = attachments.length > 0 || turns.some((t) => !t.error && t.images?.length);
   if (withImages && !acceptsImages(p.id)) return toast(`${p.name ?? p.id} does not accept images: pick a vision model, or start a new chat`);
   // The relay takes at most 8 MiB per request, and every earlier image is sent
   // again: refuse here, with what to do, rather than fail at the relay.
@@ -2097,7 +2098,16 @@ async function onSend(e: Event): Promise<void> {
     return toast(tooLargeText(size), 15000);
   }
   ta.value = "";
-  addTurn("user", text, attachments.length ? attachments : undefined);
+  const question = addTurn("user", text, attachments.length ? attachments : undefined);
+  // A question that got no answer leaves the conversation (it would be sent,
+  // and paid for, again with every later message) and returns to the box.
+  const giveBack = (why: string) => {
+    question.error = why;
+    if (ta.value.trim() || attachments.length || preparing) return;
+    ta.value = text;
+    attachments = question.images ?? [];
+    renderAttachments();
+  };
   attachments = [];
   renderAttachments();
   // An empty answer (cut off while reasoning) is not sent back as history.
@@ -2195,6 +2205,7 @@ async function onSend(e: Event): Promise<void> {
       // there is no answer to show, only what happened.
       body.replaceChildren(providerErrorNotice(r));
       answer.el.classList.add("provider-error");
+      giveBack(`HTTP ${r.http.status}`);
     }
     meta.replaceChildren(
       h("span", { class: "check" }, r.http.status >= 400 ? "receipt verified" : "verified"),
@@ -2233,7 +2244,10 @@ async function onSend(e: Event): Promise<void> {
     answer.errorDetail = errorDetail(err);
     testHook().errors.push(msg);
     answer.el.classList.add("error");
-    if (!answer.content) body.textContent = "";
+    if (!answer.content) {
+      body.textContent = "";
+      giveBack(msg);
+    }
     meta.replaceChildren(h("span", { class: "cross" }, msg), h("button", { type: "button", onclick: () => showDetails(answer) }, "details"));
     selectTurn(answer);
   } finally {
