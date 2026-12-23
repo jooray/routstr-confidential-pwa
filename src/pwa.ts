@@ -48,7 +48,7 @@ let beforeReload: () => void = () => {};
 function reload(): void {
   if (busy()) {
     pendingReload = true;
-    toast("A new version is ready; it loads when the current request finishes.");
+    toast("A new version is ready; it loads when the current request or message is done.");
     return;
   }
   try {

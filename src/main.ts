@@ -125,6 +125,8 @@ const SK = {
   invoices: "rc:invoices",
   /** The conversation's text, written right before an automatic update reload, restored (and removed) at boot. */
   turns: "rc:reload-turns",
+  /** The unsent message, written right before an automatic update reload. */
+  draft: "rc:reload-draft",
 };
 function sload<T>(k: string, d: T): T {
   try {
@@ -269,6 +271,8 @@ function stashForReload(): void {
   autoReloading = true;
   ssave(SK.stash, { keys: nodeKeys, refundTokens: refundTokens.map((t) => t.token), keyOffers });
   if (unsavedInvoices.size) ssave(SK.invoices, invoices.filter((i) => unsavedInvoices.has(i.id)));
+  const draft = (document.getElementById("prompt") as HTMLTextAreaElement | null)?.value;
+  if (draft) ssave(SK.draft, draft);
   // Separate from the wallet state: a conversation too large for the tab's
   // storage must not cost the keys.
   const t = stashTurns();
@@ -293,8 +297,11 @@ function stashTurns(): { role: "user" | "assistant"; content: string }[] {
   return out;
 }
 
-/** Show the conversation the update reload kept (once). */
+/** Show the conversation and the unsent message the update reload kept (once). */
 function restoreTurns(): void {
+  const draft = sload<unknown>(SK.draft, "");
+  ssave(SK.draft, undefined);
+  if (typeof draft === "string" && draft) $<HTMLTextAreaElement>("prompt").value = draft;
   if (!restoredTurns.length) return;
   for (const t of restoredTurns) addTurn(t.role, t.content);
   restoredTurns = [];
@@ -418,6 +425,8 @@ let selected: Turn | undefined;
 const turns: Turn[] = [];
 /** Images attached to the next message (data URIs, prepared by prepareImage). */
 let attachments: string[] = [];
+/** Images still being prepared for it. */
+let preparing = 0;
 /** Models whose node entry lists image input; undefined while unknown (then any model may try). */
 let visionModels: Set<string> | undefined;
 const events: string[] = [];
@@ -2065,6 +2074,7 @@ async function onSend(e: Event): Promise<void> {
   e.preventDefault();
   if (mode === "image") return onSendImage();
   if (busy || !client) return;
+  if (preparing) return toast("The image is still being prepared: send again in a moment");
   const ta = $<HTMLTextAreaElement>("prompt");
   const text = ta.value.trim();
   if (!text && !attachments.length) return;
@@ -2307,10 +2317,13 @@ async function addAttachments(files: File[]): Promise<void> {
       toast(`At most ${IMAGE_MAX_COUNT} images per message`);
       break;
     }
+    preparing++;
     try {
       attachments.push(await prepareImage(f));
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
+    } finally {
+      preparing--;
     }
   }
   renderAttachments();
@@ -2327,7 +2340,7 @@ function renderAttachments(): void {
         "div",
         { class: "attachment" },
         h("img", { src, alt: `attachment ${i + 1}` }),
-        h("button", { type: "button", title: "Remove", "aria-label": "Remove image", onclick: () => { attachments.splice(i, 1); renderAttachments(); } }, "×"),
+        h("button", { type: "button", title: "Remove", "aria-label": "Remove image", onclick: () => { attachments.splice(i, 1); renderAttachments(); idle(); } }, "×"),
       ),
     ),
     h("span", { class: "muted" }, `Encrypted to the provider, billed as input tokens, and re-sent with every later message in this chat. A request holds about ${BODY_LIMIT / MIB} MiB; when a chat with images reaches that, start a new chat.`),
@@ -3001,6 +3014,7 @@ layout();
 restoreTurns();
 renderSide();
 for (const inv of invoices) watchInvoice(inv);
-setupPwa({ isBusy: () => busy || walletOps > 0, toast, beforeReload: stashForReload });
+// Attached images are too large to keep over a reload: an update waits for them.
+setupPwa({ isBusy: () => busy || walletOps > 0 || preparing > 0 || attachments.length > 0, toast, beforeReload: stashForReload });
 void restart();
 setInterval(() => void refreshBalance(), 60_000);
