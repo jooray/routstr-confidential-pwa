@@ -848,6 +848,10 @@ function nodeCard(): HTMLElement {
         {
           id: "set-http",
           onchange: (e: Event) => {
+            if (answerRunning()) {
+              (e.target as HTMLSelectElement).value = httpSetting;
+              return;
+            }
             httpSetting = (e.target as HTMLSelectElement).value as HttpSetting;
             save(K.http, httpSetting);
             client?.setHttp(httpSetting);
@@ -869,7 +873,7 @@ function nodeCard(): HTMLElement {
       "div",
       { class: "row" },
       h("button", { type: "button", onclick: onSaveSettings }, "Apply"),
-      h("button", { type: "button", onclick: () => { Object.assign(settings, DEFAULTS); save(K.settings, settings); void restart(); } }, "Defaults"),
+      h("button", { type: "button", onclick: () => { if (answerRunning()) return; Object.assign(settings, DEFAULTS); save(K.settings, settings); void restart(); } }, "Defaults"),
     ),
     offer
       ? kv([
@@ -1349,6 +1353,15 @@ function fundedKeyNotice(what: string): string {
     : `${what} Copy your key (Wallet → Your key): it is kept only in this tab unless you tick "Remember on this device".`;
 }
 
+/**
+ * Settings and keys do not change under a running request: its connection
+ * would close, and an answer already on its way is paid for either way.
+ */
+function answerRunning(): boolean {
+  if (busy) toast("Wait for the current answer to finish");
+  return busy;
+}
+
 /** Use `key` for the current node (kept per node; stored only when "remember" is on). */
 function setCredential(key: string | undefined): void {
   credential = key;
@@ -1544,6 +1557,7 @@ function keyOfferBoxes(): HTMLElement[] {
           {
             type: "button",
             onclick: () => {
+              if (answerRunning()) return;
               drop();
               adoptKey(o.node, o.key);
               toast(fundedKeyNotice("Switched to the new key."), 10000);
@@ -1630,6 +1644,7 @@ async function onCashu(): Promise<void> {
 }
 
 function onPasteKey(): void {
+  if (answerRunning()) return;
   const k = $<HTMLInputElement>("paste-key").value.trim();
   if (!k.startsWith("sk-")) return toast("Expected an sk- key");
   setCredential(k);
@@ -2663,6 +2678,7 @@ async function onSendImage(): Promise<void> {
 // ─── settings / boot ────────────────────────────────────────────────────────
 
 function onSaveSettings(): void {
+  if (answerRunning()) return;
   settings.node = $<HTMLInputElement>("set-node").value.trim().replace(/\/$/, "");
   settings.pubkey = $<HTMLInputElement>("set-pubkey").value.trim();
   settings.trustedHost = $<HTMLInputElement>("set-host").value.trim();
@@ -2725,6 +2741,9 @@ async function restart(): Promise<void> {
 window.addEventListener("beforeunload", (e) => {
   // An automatic update reload has stashed everything below for this tab.
   if (autoReloading) return;
+  // A request in flight is lost with the page and may be charged in full; a
+  // wallet operation's answer is a key or a token.
+  if (busy || walletOps > 0) return e.preventDefault();
   const fundedKeyOnlyHere = credential && !remember && balance && balance.balance > 0;
   if (fundedKeyOnlyHere || refundToken || keyOffers.length || invoices.length) e.preventDefault();
 });
