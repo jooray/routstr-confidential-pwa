@@ -11,15 +11,15 @@
 <style>
 :root {
   --bg: #f6f7f9;
-  --fg: #1a1f26;
-  --muted: #5a6573;
+  --fg: #111827;
+  --muted: #5b6472;
   --card: #ffffff;
-  --border: #d9dee5;
-  --code-bg: #eef1f5;
-  --link: #0b5cad;
-  --warn-bg: #fff6e0;
-  --warn-border: #e3b341;
-  --accent: #1f7a4d;
+  --border: #dde2e9;
+  --code-bg: #eceff4;
+  --link: #0f766e;
+  --warn-bg: #fdf5e3;
+  --warn-border: #e5cc94;
+  --accent: #137638;
   --zebra: #f0f2f5;
   --bad: #b42318;
   --part: #8a5a00;
@@ -27,34 +27,39 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #0b1016;
-    --fg: #e3e8ee;
-    --muted: #98a3b0;
+    --fg: #e6e9ee;
+    --muted: #9aa4b2;
     --card: #121922;
     --border: #273241;
     --code-bg: #18212c;
-    --link: #79b8ff;
-    --warn-bg: #2a2310;
-    --warn-border: #9a7a22;
-    --accent: #5cc98f;
+    --link: #5eead4;
+    --warn-bg: #221e10;
+    --warn-border: #57491b;
+    --accent: #4ade80;
     --zebra: #161e28;
     --bad: #ff8a80;
     --part: #e3b341;
   }
 }
 * { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; }
+html { -webkit-text-size-adjust: 100%; scroll-padding-top: 16px; }
+::selection { background: var(--link); color: var(--bg); }
+:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; border-radius: 2px; }
 body {
   margin: 0;
   background: var(--bg);
   color: var(--fg);
   font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
-main { max-width: 860px; margin: 0 auto; padding: 24px 16px 64px; }
-h1 { font-size: 1.9rem; line-height: 1.25; margin: 0.4em 0 0.3em; }
+main { max-width: 860px; margin: 0 auto; padding: 24px max(16px, env(safe-area-inset-right)) 64px max(16px, env(safe-area-inset-left)); }
+/* Prose keeps a readable line; tables, code and cards may use the full width. */
+main > p, main > ul, main > ol, main > .lead { max-width: 72ch; }
+h1 { font-size: 1.9rem; line-height: 1.2; margin: 0.4em 0 0.3em; text-wrap: balance; }
 h2 { font-size: 1.4rem; line-height: 1.3; margin: 2.4em 0 0.6em; padding-top: 0.6em; border-top: 1px solid var(--border); }
 h3 { font-size: 1.12rem; margin: 1.8em 0 0.5em; }
 p, li { overflow-wrap: break-word; }
-a { color: var(--link); }
+li + li { margin-top: 0.25em; }
+a { color: var(--link); text-underline-offset: 2px; }
 code {
   font: 0.88em/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
   background: var(--code-bg);
@@ -86,6 +91,19 @@ td code { overflow-wrap: normal; white-space: nowrap; }
 .note { color: var(--muted); font-size: 0.94em; }
 .toc { background: var(--card); border: 1px solid var(--border); border-radius: 6px; padding: 12px 16px; }
 .toc ol { margin: 0.3em 0; padding-left: 1.4em; }
+@media (pointer: coarse) { .toc a, .back a { display: inline-block; padding: 6px 0; } }
+/* Wide screens: the contents stay beside the text. */
+@media (min-width: 1200px) {
+  body { padding-left: 290px; }
+  main { margin: 0; padding-left: 40px; padding-right: 40px; max-width: 940px; }
+  .toc { position: fixed; left: 0; top: 0; bottom: 0; width: 290px; overflow-y: auto; border: 0; border-right: 1px solid var(--border); border-radius: 0; padding: 32px 20px; font-size: 0.94em; }
+  .toc a { text-decoration: none; }
+  .toc a:hover { text-decoration: underline; }
+}
+/* The answer line of the app, as the app shows it */
+.answer-line { display: flex; flex-wrap: wrap; gap: 4px 12px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; font-size: 0.86em; color: var(--muted); font-variant-numeric: tabular-nums; }
+.answer-line b { color: var(--accent); font-weight: 600; }
+.answer-line i { font-style: normal; color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 0 7px; }
 .toc ol ol { list-style: lower-alpha; }
 .lead { color: var(--muted); margin-top: 0; }
 .back { font-size: 0.94em; }
@@ -116,7 +134,10 @@ table.prov-sum { table-layout: fixed; width: 100%; min-width: 760px; font-size: 
 .na { color: var(--muted); }
 .prov { background: var(--card); border: 1px solid var(--border); border-radius: 6px; padding: 4px 16px 10px; margin: 0.9em 0; }
 .prov h4 { margin: 0.7em 0 0.4em; font-size: 1.02rem; }
-.prov h4 .verdict { font-size: 0.86em; margin-left: 0.4em; }
+.prov summary { cursor: pointer; padding: 10px 0 6px; font-weight: 700; font-size: 1.02rem; }
+.prov summary .verdict { font-size: 0.86em; margin-left: 0.4em; }
+details.prov { padding-bottom: 6px; }
+details.prov[open] { padding-bottom: 12px; }
 .prov dl { display: grid; grid-template-columns: 8.5em minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: 0.94em; }
 .prov dt { color: var(--muted); }
 .prov dd { margin: 0; overflow-wrap: break-word; }
@@ -193,9 +214,9 @@ own connection. None of this is merged into upstream Routstr yet, so every step 
   The default node is <code>https://routstr.cypherpunk.today</code>, which runs protocol v3 since 2026-11-12
   (HTTP/2 and HTTP/1.1, a connection deposit of 2 sats). The header should say
   <strong>offer verified</strong>: the app checked the node's signed price list against the node key it has pinned.</li>
-<li>Fund it in the <strong>Wallet</strong> panel. You have three options:
+<li>Fund it in the <strong>Wallet</strong> panel (on a phone, press <kbd>Add funds</kbd> in the header). You have three options:
   <ul>
-  <li><strong>Lightning</strong>: enter an amount in sats (500 is filled in) and press <kbd>Lightning</kbd>. Pay the
+  <li><strong>Lightning</strong>: enter an amount in sats (500 is filled in) and press <kbd>Lightning invoice</kbd>. Pay the
     invoice (QR code or copy). Once it is paid, the node creates a key for you, or tops up the one you have.
     Your wallet may add a routing fee.</li>
   <li><strong>Pay with Cashu</strong>: paste a <code>cashuA…</code> or <code>cashuB…</code> token and press
@@ -205,12 +226,14 @@ own connection. None of this is merged into upstream Routstr yet, so every step 
   The key lives only in this tab unless you tick <strong>Remember on this device</strong> under
   <em>Your key</em>. Copy it somewhere if you leave money on it. <strong>Withdraw (refund)</strong> returns the
   whole balance as a Cashu token or to a Lightning address.</li>
-<li>Pick a model, type a message and send it.</li>
+<li>Pick a model, type a message and send it. The line under the model shows what a message costs and how much must be
+  <em>available</em>: the node holds the worst case while a request runs, so a model can need more than 500 sats in the
+  wallet for a message that costs one. The rest comes back when the answer is settled.</li>
 </ol>
 
 <h3>Reading the result</h3>
 <p>Under each answer there is a line like this:</p>
-<pre><code>verified  HTTP/2 · #2  kept connection  first token 0.6 s  total 1.4 s  21/48 tok  0.04 sat  [details]</code></pre>
+<p class="answer-line"><b>✓ verified</b> <span>HTTP/2 · #2</span> <span>kept connection</span> <span>first token 0.6 s</span> <span>total 1.4 s</span> <span>21/48 tok</span> <span>0.040 sat</span> <i>copy</i> <i>details</i></p>
 <div class="table-wrap"><table>
 <tr><th>Part</th><th>Meaning</th></tr>
 <tr><td><strong>verified</strong></td><td>Every check passed: the provider's certificate, the proofs, the node's signed receipt, and a cost within the signed prices. If a check fails you get an error here instead.</td></tr>
@@ -219,7 +242,7 @@ own connection. None of this is merged into upstream Routstr yet, so every step 
 <tr><td>tokens and cost</td><td>From the signed receipt.</td></tr>
 </table></div>
 <p>
-Press <strong>details</strong> to open the Verification panel. It shows the provider's certificate chain, the
+Press <strong>details</strong> to open the Verification panel (on a phone it opens over the chat). It shows the provider's certificate chain, the
 proofs (π_NK, π_WIN, π_C3S), and the <strong>Receipt</strong> card: usage, cost, the session fee, the connection
 deposit and what happened to it, and the <strong>connection</strong> row (the first characters of the connection id
 <code>sid</code> and the request number <code>n</code>). The full signed receipt JSON is at the bottom of that card.
@@ -228,9 +251,8 @@ A timeline shows where the time went.
 
 <h3>HTTP/2 or HTTP/1.1</h3>
 <p>
-Open the <strong>Node</strong> panel and find <strong>HTTP to the provider</strong>: <em>auto</em> (HTTP/2 when
-the node offers it), <em>HTTP/2 only</em>, or <em>HTTP/1.1 (HTTP/2 off)</em>. The pill in the header shows what
-your next message will use.
+Open the <strong>Node</strong> panel (on a phone: press your balance in the header, then <em>Node</em>) and find <strong>HTTP to the provider</strong>: <em>auto</em> (HTTP/2 when
+the node offers it), <em>HTTP/2 only</em>, or <em>HTTP/1.1 (HTTP/2 off)</em>. The header shows what your next message will use.
 </p>
 <ul>
 <li><strong>HTTP/2</strong>: one connection serves your next messages until the node closes it after its idle time.
@@ -257,7 +279,7 @@ Opening a connection costs the node real bandwidth before you have sent anything
 <li>You get it back if the node, its sidecar or the provider failed.</li>
 </ul>
 <p>
-<strong>Pre-warming</strong> (Costs panel, <em>Keep a connection prepared</em>) is off by default: on HTTP/2 the open connection already stays warm between messages, for as long as the node keeps an idle connection (the Node panel shows it; 2 minutes by default). When you turn it on, after your first answer the app
+<strong>Pre-warming</strong> (Costs panel, <em>Keep a connection prepared</em>) is off by default: on HTTP/2 the open connection already stays warm between messages, for as long as the node keeps an idle connection (the Node panel shows it: about 5 minutes on routstr.cypherpunk.today, 2 minutes by default). When you turn it on, after your first answer the app
 prepares one connection in the background while the page is visible, so the next message after a pause is fast.
 An unused prepared connection costs its deposit. The app does not pre-warm when the deposit is above 5 sats, on a
 metered connection, or when your balance cannot cover the deposit plus one message.
@@ -268,18 +290,19 @@ metered connection, or when your balance cannot cover the deposit plus one messa
 Switch to <strong>Image</strong> mode above the message box. Pick a model, resolution, aspect ratio and count. The
 node sees the model, the resolution and the count, because it charges for those. It does not see the prompt or the
 image. The price is a flat amount per image from the signed offer. Images are kept in this browser's storage with
-their prompt, so delete them from the gallery when you are done. For vision models, the <strong>Image</strong>
-button in chat mode attaches a picture to your message. That picture is sent inside the encrypted request, too.
+their prompt, so delete them from the gallery when you are done. In chat mode, the picture button next to
+the message box attaches an image, if the model reads images (the model list says which do). It is sent inside the encrypted request, too.
 </p>
 
 <h3>What a failure looks like</h3>
 <div class="table-wrap"><table>
 <tr><th>You see</th><th>What it means</th></tr>
-<tr><td>A yellow banner: <em>This node runs an old protocol (routstr-confidential v2); this app speaks v3</em>, and the pill <em>node outdated (v2)</em></td><td>The node has not been upgraded. Nothing is sent to it. Pick another node or wait for the operator.</td></tr>
+<tr><td>A notice above the chat: <em>This node runs an old protocol (routstr-confidential v2); this app speaks v3</em>, and <em>node outdated (v2)</em> in the header</td><td>The node has not been upgraded. Nothing is sent to it. Pick another node or wait for the operator.</td></tr>
 <tr><td><em>The node speaks a newer protocol than this app. Reload the page to update the app.</em></td><td>The app should update itself within minutes. Reload if it does not.</td></tr>
-<tr><td><em>This app and the node run different versions of the two-party key schedule</em></td><td>The app and the node are from different releases. Reload; if it stays, report it.</td></tr>
-<tr><td><em>Not enough balance for the connection deposit</em> or <em>for this request's reservation</em></td><td>Top up, or lower max tokens. While a request runs the node holds its worst-case cost and then releases the rest.</td></tr>
-<tr><td><em>The node already holds too many unused connections for your address</em></td><td>Other tabs or devices behind the same IP address hold connections. Close them or wait a few minutes.</td></tr>
+<tr><td><em>This app and the node run different versions of the secure setup</em></td><td>The app and the node are from different releases. Reload; if it stays, report it.</td></tr>
+<tr><td><em>Not enough balance for the connection deposit</em> or <em>for this message</em></td><td>Top up, or lower max tokens. While a request runs the node holds its worst-case cost and then releases the rest.</td></tr>
+<tr><td><em>The node already holds too many connections for your address</em></td><td>Other tabs or devices behind the same IP address hold connections. Close them or wait a few minutes.</td></tr>
+<tr><td><em>node unreachable</em> in the header</td><td>The app could not load the node's offer. Check your connection and the node URL, then press <kbd>Try again</kbd>.</td></tr>
 <tr><td><em>offer rejected</em> in the header</td><td>The node's signed offer did not verify against the pinned key or the trusted provider. Do not use the node until you know why.</td></tr>
 </table></div>
 <p>
@@ -291,7 +314,7 @@ Report problems as <a href="https://github.com/jooray/routstr-confidential/issue
 jooray/routstr-confidential</a>. See <a href="#report">what to include</a>.
 </p>
 <p class="note">
-The app protects you from the node, not from whoever serves the page. The footer shows the app and library
+The app protects you from the node, not from whoever serves the page. The footer (on a phone, the end of the panel) shows the app and library
 commits, and <a href="../version.json">version.json</a> lists a hash over every file. Keep balances small.
 </p>
 
@@ -707,7 +730,7 @@ earlier reference measurement; Cloudflare and OpenCode Zen end to end on 2026-11
 on a row. Details, evidence and the image analysis for OpenRouter:
 <a href="https://github.com/jooray/routstr-confidential/blob/main/docs/PROVIDERS.md">docs/PROVIDERS.md</a>.
 </p>
-<div class="prov-wrap"><table class="prov-sum">
+<div class="prov-wrap" tabindex="0" role="region" aria-label="Provider summary table"><table class="prov-sum">
 <colgroup><col class="c-prov"><col><col><col><col class="c-idle"><col><col><col><col></colgroup>
 <thead>
 <tr><th>Provider</th><th>Works (chat)</th><th>HTTP/2</th><th>HTTP/1.1</th><th>Idle HTTP/2 kept for</th><th>Chat</th><th>Images</th><th>End to end (sidecar)</th><th>Through a node</th></tr>
@@ -733,7 +756,7 @@ fields the protocol does not fix, so the operator pins the price-changing ones o
 connection open before it closes it (with GOAWAY unless noted); the <code>idle_secs</code> to offer is in each
 provider's notes. "End to end" means our sidecar and the reference driver (receipts signed by the sidecar).
 "Through a node" means a scratch routstr-core node: its signed offer, its receipts, and the money of every case
-checked in its database. The reasons behind each mark are below.
+checked in its database. The reasons behind each mark are below: open a provider to read its notes.
 </p>
 
 <div class="prov" id="prov-pin">
@@ -772,8 +795,8 @@ xKiro, OpenRouter and Cloudflare pass H7 and every other HTTP/2 item at their su
 </p>
 </div>
 
-<div class="prov" id="prov-venice">
-<h4>Venice (reference) <span class="verdict ok">✓ works</span></h4>
+<details class="prov" id="prov-venice">
+<summary>Venice (reference) <span class="verdict ok">✓ works</span></summary>
 <dl>
 <dt>Endpoint</dt><dd><code>api.venice.ai/api/v1</code>, the deployed provider. Its model ids carry no <code>org/</code> prefix, so its offer has no <code>upstream_models</code> and is unchanged.</dd>
 <dt>Profile</dt><dd>Every HTTP/1.1 item (A1-A13) and every HTTP/2 item (H1-H8) passes.</dd>
@@ -782,10 +805,10 @@ xKiro, OpenRouter and Cloudflare pass H7 and every other HTTP/2 item at their su
 <dt>End to end</dt><dd>Sidecar (v3 gates, production): chat ✓ on HTTP/2 and HTTP/1.1, a follow-up on a kept connection ✓, an image ✓, chat and an image on one connection ✓.</dd>
 <dt>Through a node</dt><dd>Chat ✓ on both framings, follow-up ✓, every receipt and the money exact: <code>v3-node-check.sh</code> 63/63 with the new decoy cases, routstrd 11/11.</dd>
 </dl>
-</div>
+</details>
 
-<div class="prov" id="prov-numes">
-<h4>Numes <span class="verdict ok">✓ works</span></h4>
+<details class="prov" id="prov-numes">
+<summary>Numes <span class="verdict ok">✓ works</span></summary>
 <dl>
 <dt>Endpoint</dt><dd><code>api.numes.ai/api/v1</code></dd>
 <dt>Model</dt><dd>Free <code>moonshotai/kimi-k3.1-pro</code>, offered by the node as <code>kimi-k3.1-pro</code> (15 models in the node's offer, all via <code>upstream_models</code>).</dd>
@@ -796,10 +819,10 @@ xKiro, OpenRouter and Cloudflare pass H7 and every other HTTP/2 item at their su
 <dt>End to end</dt><dd>Sidecar: chat ✓ on both framings, three requests on one connection and a request after 60 s idle ✓. Node: chat ✓ on both framings, three on one connection ✓, money exact; the decoy ran the pinned model and the model swap was refused on both framings.</dd>
 <dt>Watch</dt><dd>Slow at times (time to first token up to 69 s): one <code>h2-three</code> run hit the 180 s case limit and passed with 600 s.</dd>
 </dl>
-</div>
+</details>
 
-<div class="prov" id="prov-xkiro">
-<h4>xKiro <span class="verdict ok">✓ works</span> <span class="verdict part">pin price fields</span></h4>
+<details class="prov" id="prov-xkiro">
+<summary>xKiro <span class="verdict ok">✓ works</span> <span class="verdict part">pin price fields</span></summary>
 <dl>
 <dt>Endpoint</dt><dd><code>api.xkiro.com/v1</code> (FreeLLMAPI key)</dd>
 <dt>Model</dt><dd>Node: <code>mistral-small-2603</code> → <code>mistralai/mistral-small-2603</code>. The node prices 44 of xKiro's 69 models; <code>ministral-3b</code> is not among them, so the sidecar-level model could not be used.</dd>
@@ -810,10 +833,10 @@ xKiro, OpenRouter and Cloudflare pass H7 and every other HTTP/2 item at their su
 <dt>Images</dt><dd>? no image models.</dd>
 <dt>End to end</dt><dd>Sidecar: chat ✓ on both framings, three on one connection and after 60 s idle ✓. Node: chat ✓ on both framings, three on one connection ✓, money exact, decoy and model swap as Numes. Also through routstrd (gate 10/10, five on one connection) and the SDK gate (20 requests, all cases).</dd>
 </dl>
-</div>
+</details>
 
-<div class="prov" id="prov-openrouter">
-<h4>OpenRouter <span class="verdict ok">✓ chat</span> <span class="verdict part">pin price fields</span> <span class="verdict no">not yet safe to offer: PDF OCR, provider price spread</span> <span class="verdict no">✗ images</span></h4>
+<details class="prov" id="prov-openrouter">
+<summary>OpenRouter <span class="verdict ok">✓ chat</span> <span class="verdict part">pin price fields</span> <span class="verdict no">not yet safe to offer: PDF OCR, provider price spread</span> <span class="verdict no">✗ images</span></summary>
 <dl>
 <dt>Endpoint</dt><dd><code>openrouter.ai/api/v1</code> (FreeLLMAPI key, account with credit)</dd>
 <dt>Model</dt><dd>Sidecar: <code>liquid/lfm-2.5-2.6b:free</code>. Node: routstr's OpenRouter catalogue drops <code>:free</code> ids, so a node offers paid models only; tested with <code>mistral-nemo</code> → <code>mistralai/mistral-nemo</code> ($0.00000024 a request).</dd>
@@ -824,10 +847,10 @@ xKiro, OpenRouter and Cloudflare pass H7 and every other HTTP/2 item at their su
 <dt>Images</dt><dd>✗ images come through chat (<code>modalities</code>); not supported (see docs/PROVIDERS.md).</dd>
 <dt>End to end</dt><dd>Sidecar with the <code>:free</code> model: chat ✓ on both framings (one, three on a connection, decoy, model swap), follow-up ✓; image ✗, chat and image on one connection ✗. Node: chat ✓ on both framings, three on one connection ✓, money exact, decoy and model swap as Numes. This account's data policy allows no endpoint of <code>liquid/lfm-2.5-2.6b</code> (a 404, settled as an error head with the abandon fee, exactly).</dd>
 </dl>
-</div>
+</details>
 
-<div class="prov" id="prov-cloudflare">
-<h4>Cloudflare Workers AI <span class="verdict ok">✓ works</span> <span class="verdict part">pin price fields; the offer publishes the account id</span></h4>
+<details class="prov" id="prov-cloudflare">
+<summary>Cloudflare Workers AI <span class="verdict ok">✓ works</span> <span class="verdict part">pin price fields; the offer publishes the account id</span></summary>
 <dl>
 <dt>Endpoint</dt><dd><code>api.cloudflare.com/client/v4/accounts/&lt;account&gt;/ai/v1</code> (FreeLLMAPI key)</dd>
 <dt>Model</dt><dd>Free tier <code>@cf/meta/llama-3.2-1b-instruct</code>; the node offers it as <code>meta/llama-3.2-1b-instruct</code> (pinned as <code>@cf/meta/llama-3.2-1b-instruct</code> via <code>upstream_models</code>).</dd>
@@ -839,10 +862,10 @@ xKiro, OpenRouter and Cloudflare pass H7 and every other HTTP/2 item at their su
 <dt>Node setup</dt><dd>Workers AI has no <code>/models</code> listing (405), so the node's <code>generic</code> provider finds no models: the model is added through the node's admin API (<code>POST /admin/api/upstream-providers/{id}/models</code>, priced by hand).</dd>
 <dt>Watch</dt><dd>The account id is in the chat path, so the head template and the probe path of the signed offer publish it. Pin: the same rule as OpenRouter (<a href="#prov-pin">what pin means</a>); which Workers AI fields change the price is to verify.</dd>
 </dl>
-</div>
+</details>
 
-<div class="prov" id="prov-nvidia">
-<h4>NVIDIA NIM <span class="verdict no">✗ model binding broken</span></h4>
+<details class="prov" id="prov-nvidia">
+<summary>NVIDIA NIM <span class="verdict no">✗ model binding broken</span></summary>
 <dl>
 <dt>Endpoint</dt><dd><code>integrate.api.nvidia.com/v1</code> (FreeLLMAPI key)</dd>
 <dt>HTTP/1.1</dt><dd>✗ the <em>first</em> <code>model</code> key wins (routing), <code>max_tokens</code> the last (profile item A2). So a client can name another model in the private part and be billed at the pinned model's rates; configuration cannot fix it. The rest holds (A1, A4 with a 400, A5, A6, A7, A9, A11, A12); price fields are accepted (A10).</dd>
@@ -851,10 +874,10 @@ xKiro, OpenRouter and Cloudflare pass H7 and every other HTTP/2 item at their su
 <dt>Images</dt><dd>? image models are on <code>ai.api.nvidia.com/v1/genai/...</code>, another host and route.</dd>
 <dt>End to end</dt><dd>Sidecar: chat ✓ on both framings and three on one connection ✓, but the decoy ✗ on both framings (the request went to the decoy model and did not finish in 180 s). Node: not run, blocked by the model binding.</dd>
 </dl>
-</div>
+</details>
 
-<div class="prov" id="prov-google">
-<h4>Google AI Studio <span class="verdict no">✗ usage event shape</span></h4>
+<details class="prov" id="prov-google">
+<summary>Google AI Studio <span class="verdict no">✗ usage event shape</span></summary>
 <dl>
 <dt>Endpoint</dt><dd><code>generativelanguage.googleapis.com/v1beta/openai</code> (FreeLLMAPI key)</dd>
 <dt>HTTP/1.1</dt><dd>✗ the usage is merged into the last content chunk (A7); disclosing it would disclose output, so it is not supported. Only one cap key is accepted: <code>max_tokens</code> with <code>max_completion_tokens</code> is a 400 (A6); completion tokens are 0 at <code>finish_reason: length</code> (thinking is not counted). The rest holds (A1, A2, A4 with a 400, A5, A9, A11, A12).</dd>
@@ -864,10 +887,10 @@ xKiro, OpenRouter and Cloudflare pass H7 and every other HTTP/2 item at their su
 <dt>End to end</dt><dd>Not run (blocked).</dd>
 <dt>Key</dt><dd>This key has a <code>.</code>, outside the provable alphabet (the sidecar accepts only <code>[A-Za-z0-9_-]</code>, the π_NK alphabet). Classic <code>AIza…</code> keys fit.</dd>
 </dl>
-</div>
+</details>
 
-<div class="prov" id="prov-unorouter">
-<h4>UnoRouter <span class="verdict no">✗ cap overrun, usage not last</span></h4>
+<details class="prov" id="prov-unorouter">
+<summary>UnoRouter <span class="verdict no">✗ cap overrun, usage not last</span></summary>
 <dl>
 <dt>Endpoint</dt><dd><code>api.unorouter.com/v1</code> (FreeLLMAPI key). Free models: 1 request/min per model.</dd>
 <dt>HTTP/1.1</dt><dd>✗ 64 completion tokens at a cap of 20 (A6). Duplicate keys are refused in both orders (A2); an incomplete answer (A11). An intermittent 403 <code>consent_required</code>; <code>: PING</code> comments; the model is reported without <code>:free</code>.</dd>
@@ -876,20 +899,20 @@ xKiro, OpenRouter and Cloudflare pass H7 and every other HTTP/2 item at their su
 <dt>Images</dt><dd>? free FLUX models on <code>/v1/images/generations</code>, but the account's image budget answered 429.</dd>
 <dt>End to end</dt><dd>Not run (blocked).</dd>
 </dl>
-</div>
+</details>
 
-<div class="prov" id="prov-opencode-go">
-<h4>OpenCode Go <span class="verdict no">✗ needs a session header</span></h4>
+<details class="prov" id="prov-opencode-go">
+<summary>OpenCode Go <span class="verdict no">✗ needs a session header</span></summary>
 <dl>
 <dt>Endpoint</dt><dd><code>opencode.ai/zen/go/v1</code>, a flat-rate subscription; tested with <code>glm-5.3-flash</code>.</dd>
 <dt>HTTP/1.1</dt><dd>✗ every request needs an <code>x-opencode-session</code> header (400 <code>MissingSessionID</code>); the head template allows only Host, Authorization, Content-Type, Accept-Encoding, Connection and Content-Length. With the header added the profile holds (A1, A2, A6, A7, A9, A11, A12); unknown and price fields are accepted (A4, A10).</dd>
 <dt>HTTP/2</dt><dd>✗ no <code>h2</code> in ALPN (H1).</dd>
 <dt>End to end</dt><dd>Not run (blocked). What carrying the header would take is in docs/PROVIDERS.md.</dd>
 </dl>
-</div>
+</details>
 
-<div class="prov" id="prov-opencode-zen">
-<h4>OpenCode Zen <span class="verdict na">? untested: the free quota is never available to this key</span></h4>
+<details class="prov" id="prov-opencode-zen">
+<summary>OpenCode Zen <span class="verdict na">? untested: the free quota is never available to this key</span></summary>
 <dl>
 <dt>Endpoint</dt><dd><code>opencode.ai/zen/v1</code> (OpenCode Go key). 47 models, 11 free (<code>/zen/v1/models</code>), for example <code>deepseek-v4.1-flash-free</code>.</dd>
 <dt>Quota</dt><dd>Every chat request is a 429 <code>FreeUsageLimitError</code> ("Free models work in OpenCode; subscribe to OpenCode Go to keep going"), for four free models, with or without <code>x-opencode-session</code>. Tried 2026-11-12 ~20:30 UTC (<code>retry-after</code> 12 655 s), 23:36 UTC (<code>retry-after</code> 1405 s, counting down to midnight) and 2026-11-13 00:00:35 UTC: still a 429, now with <code>retry-after</code> 86 364 s. The free models appear to be meant for the OpenCode client only. Paid models need a balance (402).</dd>
@@ -898,7 +921,7 @@ xKiro, OpenRouter and Cloudflare pass H7 and every other HTTP/2 item at their su
 <dt>End to end</dt><dd>Sidecar (2026-11-13, HTTP/1.1): the protocol runs against Zen (handshake, credential head, body, proofs); the 429 head was disclosed through π_C3S and settled as an error, the receipt verified; the model-swap attack was refused. Chat itself (usage event, decoy, caps) is untested; no node run.</dd>
 <dt>Header</dt><dd>Unlike Go, Zen does not ask for <code>x-opencode-session</code> (an unknown model without it is a 400 "Model is unavailable", not <code>MissingSessionID</code>).</dd>
 </dl>
-</div>
+</details>
 
 <h4>How it was measured</h4>
 <p>

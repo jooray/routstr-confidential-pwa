@@ -32,7 +32,7 @@ async function open(query = "") {
   const page = await ctx.newPage();
   page.on("pageerror", (e) => console.log(`[pageerror] ${e.message}`));
   await page.goto(BASE + query);
-  await page.waitForFunction(() => /offer (verified|rejected)/.test(document.getElementById("offer-pill")?.textContent ?? ""), null, { timeout: 30_000 });
+  await page.waitForFunction(() => /offer (verified|rejected)|node (unreachable|outdated)/.test(document.getElementById("offer-pill")?.textContent ?? ""), null, { timeout: 30_000 });
   return { ctx, page };
 }
 
@@ -120,7 +120,7 @@ try {
         // Before the last request finishes, turn pre-warming off so no new
         // session is armed and then abandoned (the node keeps its abandon fee).
         const last = i === n - 1;
-        const r = await send(page, prompt, 300_000, last ? () => page.locator("label", { hasText: "Keep a session ready" }).locator("input").uncheck() : undefined);
+        const r = await send(page, prompt, 300_000, last ? () => page.locator("label", { hasText: "Keep a connection prepared" }).locator("input").uncheck() : undefined);
         if (r.errors.length > 0) fail(`warm ${i}: ${r.errors.at(-1)}`);
         else console.log(JSON.stringify({ path: "prewarm", ...r.results.at(-1) }));
       }

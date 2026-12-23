@@ -8,7 +8,8 @@ const browser = await chromium.launch();
 const page = await (await browser.newContext({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 2 })).newPage();
 await page.goto(URL);
 await page.waitForFunction(() => /offer verified/.test(document.getElementById("offer-pill")?.textContent ?? ""), null, { timeout: 30000 });
-await page.selectOption("#model", process.env.MODEL ?? "deepseek-v4-1-flash-1214");
+// The picker is a combobox: the full id leaves one match.
+await page.click("#model"); await page.fill("#model", process.env.MODEL ?? "deepseek-v4-1-flash-1214"); await page.press("#model", "Enter");
 await page.fill("#max-tokens", "300"); await page.dispatchEvent("#max-tokens", "change");
 await page.locator("summary", { hasText: "Use an existing key" }).click();
 await page.fill("#paste-key", key);

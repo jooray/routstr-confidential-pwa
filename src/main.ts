@@ -13,8 +13,6 @@ import {
   SessionRejectedError,
   UpstreamImageError,
   NodeProtocolOutdatedError,
-  OfferUnavailableError,
-  ConfidentialError,
   UpgradeRequiredError,
   RequestRefusedError,
   ConnectionDepositError,
@@ -275,7 +273,9 @@ function stashForReload(): void {
   ssave(SK.stash, { keys: nodeKeys, refundTokens: refundTokens.map((t) => t.token), keyOffers });
   if (unsavedInvoices.size) ssave(SK.invoices, invoices.filter((i) => unsavedInvoices.has(i.id)));
   const draft = (document.getElementById("prompt") as HTMLTextAreaElement | null)?.value;
-  if (draft) ssave(SK.draft, draft);
+  // A question that got no answer is not history: its text goes back to an empty box.
+  const unanswered = turns.at(-1)?.error && turns.at(-2)?.error ? turns.at(-2)?.content : undefined;
+  if (draft || unanswered) ssave(SK.draft, draft || unanswered);
   // Separate from the wallet state: a conversation too large for the tab's
   // storage must not cost the keys.
   const t = stashTurns();
@@ -317,16 +317,18 @@ let showTimingNumbers = load(K.timingNumbers, false);
 // Colour theme: "auto" follows the system; the choice is kept on this device.
 type Theme = "auto" | "light" | "dark";
 let theme: Theme = load<Theme>(K.theme, "auto");
-const THEME_LABEL: Record<Theme, string> = { auto: "◐ Auto", light: "☀ Light", dark: "☾ Dark" };
+const THEME_LABEL: Record<Theme, string> = { auto: "Auto", light: "Light", dark: "Dark" };
 function applyTheme(): void {
   if (theme === "auto") document.documentElement.removeAttribute("data-theme");
   else document.documentElement.setAttribute("data-theme", theme);
   const dark = theme === "dark" || (theme === "auto" && matchMedia("(prefers-color-scheme: dark)").matches);
-  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#0b1016" : "#f6f7f9");
+  // The browser's bar takes the header's colour (index.html has one tag per system scheme).
+  for (const m of document.querySelectorAll('meta[name="theme-color"]')) m.setAttribute("content", dark ? "#121922" : "#ffffff");
   const b = document.getElementById("theme-btn");
   if (b) {
-    b.textContent = THEME_LABEL[theme];
+    b.replaceChildren(icon(theme), h("span", { class: "label" }, THEME_LABEL[theme]));
     b.title = `Colour theme: ${theme} (click to change)`;
+    b.setAttribute("aria-label", `Colour theme: ${THEME_LABEL[theme]}`);
   }
 }
 applyTheme();
@@ -365,6 +367,8 @@ function h<K extends keyof HTMLElementTagNameMap>(
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
     if (v === undefined || v === false || v === null) continue;
+    // A field's first value is its default: a differing one was typed.
+    if (k === "value" && el instanceof HTMLInputElement) el.defaultValue = String(v);
     if (k.startsWith("on") && typeof v === "function") el.addEventListener(k.slice(2), v as EventListener);
     else if (k === "class") el.className = String(v);
     else if (k in el && k !== "list") (el as unknown as Record<string, unknown>)[k] = v;
@@ -372,6 +376,32 @@ function h<K extends keyof HTMLElementTagNameMap>(
   }
   for (const c of children) if (c !== null && c !== undefined && c !== false) el.append(c);
   return el;
+}
+
+/** Line icons, 24×24, in the text colour. */
+const ICONS: Record<string, string> = {
+  auto: '<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/>',
+  light: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M2.5 12h2M19.5 12h2M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/>',
+  dark: '<path d="M20 14.2A8.5 8.5 0 0 1 9.8 4 8.5 8.5 0 1 0 20 14.2z"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.4 9.4a2.7 2.7 0 1 1 3.9 2.4c-.9.5-1.3 1-1.3 2M12 16.9v.1"/>',
+  image: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="8.7" cy="9.7" r="1.6"/><path d="M4 17l4.8-4.3 3.2 2.8 3.4-3.6 4.8 4.6"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  expand: '<path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/>',
+  down: '<path d="M12 5v14M6 13l6 6 6-6"/>',
+  tune: '<path d="M4 7h9M18 7h2M4 17h2M11 17h9"/><circle cx="15.5" cy="7" r="2.3"/><circle cx="8.5" cy="17" r="2.3"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+};
+function icon(name: string): SVGElement {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("class", "icon");
+  svg.setAttribute("aria-hidden", "true");
+  svg.innerHTML = ICONS[name] ?? "";
+  return svg;
+}
+/** An icon with its label; narrow screens show only the icon (the label stays for screen readers). */
+function iconLabel(name: string, label: string): Child[] {
+  return [icon(name), h("span", { class: "label" }, label)];
 }
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -388,16 +418,58 @@ function short(s: string, n = 10): string {
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
-function toast(msg: string, ms = 4000): void {
-  let t = document.querySelector<HTMLElement>(".toast");
-  if (!t) {
-    t = h("div", { class: "toast", role: "status" });
-    document.body.append(t);
-  }
-  t.textContent = msg;
-  t.classList.remove("hidden");
+function toast(msg: string, ms = 4000, action?: HTMLElement): void {
+  // The region is on the page from the start (screen readers announce changes, not insertions).
+  const t = $("toast");
+  t.replaceChildren(msg, ...(action ? [" ", action] : []));
   if (toastTimer) clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t!.classList.add("hidden"), ms);
+  toastTimer = setTimeout(() => (t.textContent = ""), ms);
+}
+/** Tell screen readers how a request ended (the streamed text itself is not read out as it grows). */
+function announce(msg: string): void {
+  $("announce").textContent = msg;
+}
+
+// ─── side panel as a sheet (narrow screens) ─────────────────────────────────
+
+const narrow = matchMedia("(max-width: 900px)");
+let panelReturn: HTMLElement | null = null;
+function setPanel(open: boolean): void {
+  const panel = $("panel");
+  if (panel.classList.contains("open") === open) return;
+  panel.classList.toggle("open", open);
+  $("panel-backdrop").hidden = !open;
+  for (const el of document.querySelectorAll<HTMLElement>(".shell > header, .shell > footer, .chat")) el.inert = open;
+  if (open) {
+    panelReturn = document.activeElement as HTMLElement | null;
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-modal", "true");
+    $("panel-close").focus();
+  } else {
+    panel.removeAttribute("role");
+    panel.removeAttribute("aria-modal");
+    (panelReturn?.isConnected ? panelReturn : $("panel-btn")).focus({ preventScroll: true });
+  }
+}
+narrow.addEventListener("change", () => {
+  setPanel(false);
+  $<HTMLTextAreaElement>("prompt").placeholder = placeholder();
+});
+
+// On the document: re-rendering the panel can drop the focus out of it.
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !document.querySelector("dialog[open]")) setPanel(false);
+});
+
+/** Bring a section of the side panel into view (on a narrow screen the panel opens over the chat). */
+function showSection(id: string): void {
+  if (narrow.matches) setPanel(true);
+  const calm = narrow.matches || matchMedia("(prefers-reduced-motion: reduce)").matches;
+  document.getElementById(id)?.scrollIntoView({ behavior: calm ? "auto" : "smooth", block: "start" });
+}
+function addFunds(): void {
+  showSection("wallet");
+  document.getElementById("ln-amount")?.focus({ preventScroll: true });
 }
 
 // ─── state ──────────────────────────────────────────────────────────────────
@@ -421,8 +493,12 @@ let offer: VerifiedOffer | undefined;
 let offerError: string | undefined;
 /** The technical text behind `offerError`. */
 let offerErrorDetail: string | undefined;
+/** The node could not be reached (as opposed to an offer that did not verify). */
+let nodeUnreachable = false;
 let pricing: ModelPricing[] = [];
 let balance: BalanceInfo | undefined;
+/** The last read of the balance failed. */
+let balanceFailed = false;
 let busy = false;
 let selected: Turn | undefined;
 const turns: Turn[] = [];
@@ -502,6 +578,14 @@ const FRAMING_LABEL: Record<ConfidentialFraming, string> = { "2": "HTTP/2", "1.1
 
 // ─── layout ─────────────────────────────────────────────────────────────────
 
+const PANEL_SECTIONS: [string, string][] = [["wallet", "Wallet"], ["verification", "Verification"], ["costs-title", "Costs"], ["node", "Node"]];
+const placeholder = (): string =>
+  mode === "image"
+    ? narrow.matches ? "Describe the image" : "Describe the image. The node sees only the model, resolution and count."
+    : narrow.matches ? "Write a message" : "Write a message. Only you and the provider can read it.";
+/** A device whose main input is a finger: Enter writes a new line there. */
+const touchKeyboard = matchMedia("(hover: none) and (pointer: coarse)");
+
 function layout(): void {
   const app = $("app");
   app.replaceChildren(
@@ -511,28 +595,31 @@ function layout(): void {
       h(
         "header",
         {},
-        h("h1", {}, "Confidential Chat"),
-        h("span", { class: "pill", id: "offer-pill" }, "offer: …"),
-        h("span", { class: "pill", id: "warm-pill", title: "Pre-warmed (armed) connection" }, "pre-warm: off"),
-        h("span", { class: "pill", id: "http-pill", title: "HTTP to the provider (setting in the Node panel)" }, "HTTP: …"),
-        h("span", { class: "grow" }),
-        h("button", { type: "button", id: "how-btn", class: "icon-btn", onclick: openHowDialog }, "How does this work?"),
         h(
-          "button",
-          {
-            type: "button",
-            id: "theme-btn",
-            class: "icon-btn",
-            "aria-label": "Colour theme",
-            onclick: () => {
-              theme = theme === "auto" ? "light" : theme === "light" ? "dark" : "auto";
-              save(K.theme, theme);
-              applyTheme();
-            },
-          },
-          THEME_LABEL[theme],
+          "div",
+          { class: "brand" },
+          h("h1", {}, "Confidential Chat"),
+          h(
+            "div",
+            { class: "pills" },
+            h("span", { class: "pill", id: "offer-pill" }, "checking node…"),
+            h("span", { class: "pill", id: "http-pill", title: "HTTP to the provider (setting in the Node panel)", hidden: true }, "HTTP: …"),
+            h("span", { class: "pill", id: "warm-pill", title: "Pre-warmed (armed) connection", hidden: true }, "pre-warm: off"),
+          ),
         ),
-        h("span", { class: "muted", title: `build ${APP_BUILD}` }, `v${APP_VERSION}`),
+        h("button", { type: "button", id: "how-btn", class: "icon-btn", title: "How does this work?", onclick: openHowDialog }, ...iconLabel("help", "How does this work?")),
+        h("button", {
+          type: "button",
+          id: "theme-btn",
+          class: "icon-btn",
+          onclick: () => {
+            theme = theme === "auto" ? "light" : theme === "light" ? "dark" : "auto";
+            save(K.theme, theme);
+            applyTheme();
+          },
+        }),
+        h("span", { class: "muted version", title: `build ${APP_BUILD}` }, `v${APP_VERSION}`),
+        h("button", { type: "button", id: "panel-btn", onclick: () => (credential ? showSection("wallet") : addFunds()) }, "Wallet"),
       ),
       h(
         "main",
@@ -553,30 +640,51 @@ function layout(): void {
             h(
               "span",
               { class: "toolbar-group", id: "chat-controls" },
-            modelPicker.el,
-            h("label", { class: "inline" }, "max tokens", h("input", { id: "max-tokens", type: "number", min: 1, step: 1, style: "width:90px", onchange: onModelChange })),
-            h(
-              "label",
-              { class: "inline", title: "reasoning_effort sent to the provider (models that do not support it ignore it). 'model default' sends nothing." },
-              "reasoning",
+              modelPicker.el,
               h(
-                "select",
+                "button",
                 {
-                  id: "reasoning",
-                  onchange: (e: Event) => save(K.reasoning, (e.target as HTMLSelectElement).value),
+                  type: "button",
+                  id: "options-btn",
+                  class: "icon-btn",
+                  title: "Answer length and reasoning",
+                  "aria-expanded": "false",
+                  "aria-controls": "chat-options",
+                  onclick: (e: Event) => {
+                    const open = $("chat-controls").classList.toggle("show-options");
+                    (e.currentTarget as HTMLElement).setAttribute("aria-expanded", String(open));
+                  },
                 },
-                ...["default", "none", "low", "medium", "high"].map((v) =>
-                  h("option", { value: v, selected: v === load(K.reasoning, "default") }, v === "default" ? "model default" : v),
+                ...iconLabel("tune", "Options"),
+              ),
+              h("button", { type: "button", id: "clear-chat", class: "icon-btn", title: "Clear the conversation", onclick: clearChat }, ...iconLabel("plus", "New chat")),
+              h(
+                "span",
+                { class: "options", id: "chat-options" },
+                h("label", { class: "inline" }, "max tokens", h("input", { id: "max-tokens", type: "number", inputMode: "numeric", min: 1, step: 1, onchange: onModelChange })),
+                h(
+                  "label",
+                  { class: "inline", title: "reasoning_effort sent to the provider (models that do not support it ignore it). 'model default' sends nothing." },
+                  "reasoning",
+                  h(
+                    "select",
+                    {
+                      id: "reasoning",
+                      onchange: (e: Event) => save(K.reasoning, (e.target as HTMLSelectElement).value),
+                    },
+                    ...["default", "none", "low", "medium", "high"].map((v) =>
+                      h("option", { value: v, selected: v === load(K.reasoning, "default") }, v === "default" ? "model default" : v),
+                    ),
+                  ),
                 ),
               ),
-            ),
-            h("span", { class: "est", id: "estimate" }),
-            h("button", { type: "button", id: "clear-chat", class: "secondary", title: "Clear the conversation", onclick: clearChat }, "New chat"),
+              h("span", { class: "est", id: "estimate" }),
             ),
           ),
           h("div", { class: "warnbox proto-banner", id: "proto-banner", hidden: true, role: "alert" }),
-          h("div", { class: "messages", id: "messages" }, emptyState()),
-          h("div", { class: "messages gallery", id: "gallery" }),
+          h("div", { class: "messages", id: "messages", role: "region", "aria-label": "Conversation", tabIndex: 0, onscroll: onMessagesScroll }, emptyState()),
+          h("div", { class: "messages gallery", id: "gallery", role: "region", "aria-label": "Your images", tabIndex: 0 }),
+          h("button", { type: "button", id: "to-latest", hidden: true, onclick: () => followAnswer(true) }, icon("down"), "Latest"),
           h("div", { class: "attachments", id: "attachments", hidden: true }),
           h(
             "form",
@@ -595,13 +703,25 @@ function layout(): void {
             }),
             h(
               "button",
-              { type: "button", id: "attach", class: "secondary", title: "Attach an image (models that accept image input)", onclick: () => $("attach-input").click() },
-              "Image",
+              {
+                type: "button",
+                id: "attach",
+                class: "icon-btn",
+                title: "Attach an image",
+                "aria-label": "Attach an image",
+                onclick: () => {
+                  // Off for a text-only model, but still answering a tap: a tooltip does not exist on a phone.
+                  const p = currentModel();
+                  if (p && !acceptsImages(p.id)) return toast(noImagesText(p));
+                  $("attach-input").click();
+                },
+              },
+              icon("image"),
             ),
             h("textarea", {
               id: "prompt",
               rows: 2,
-              placeholder: "Ask something. The node relays it encrypted; only the provider and you can read it.",
+              "aria-label": "Message",
               // Typing an image prompt must not arm a chat session.
               oninput: () => {
                 if (mode === "chat") client?.activity();
@@ -618,7 +738,9 @@ function layout(): void {
               // returns, which must not re-arm a session by itself).
               onkeydown: (e: KeyboardEvent) => {
                 if (mode === "chat") client?.activity();
-                if (e.key === "Enter" && !e.shiftKey) {
+                // Enter also confirms an input method's suggestion, and is the only
+                // way to a new line on a touch keyboard: neither sends.
+                if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !touchKeyboard.matches) {
                   e.preventDefault();
                   $("send").click();
                 }
@@ -627,11 +749,34 @@ function layout(): void {
             h("button", { class: "primary", id: "send", type: "submit" }, "Send"),
           ),
         ),
-        h("aside", { id: "side" }),
+        h("div", { id: "panel-backdrop", hidden: true, onclick: () => setPanel(false) }),
+        h(
+          "aside",
+          {
+            id: "panel",
+            "aria-label": "Wallet, verification and settings",
+          },
+          h(
+            "div",
+            { class: "panel-head" },
+            h(
+              "nav",
+              { "aria-label": "Panel sections" },
+              ...PANEL_SECTIONS.map(([id, name]) => h("button", { type: "button", onclick: () => showSection(id) }, name)),
+            ),
+            h("button", { type: "button", id: "panel-close", class: "icon-btn", "aria-label": "Close the panel", onclick: () => setPanel(false) }, icon("close")),
+          ),
+          h("div", { id: "side" }),
+          // Narrow screens have no room for the footer under the chat: the same facts end the panel.
+          h("div", { class: "build-info" }, ...buildInfo()),
+        ),
       ),
-      footer(),
+      h("footer", {}, ...buildInfo()),
     ),
+    h("div", { class: "toast", id: "toast", role: "status" }),
+    h("div", { class: "sr-only", id: "announce", role: "status" }),
   );
+  applyTheme();
   // Reasoning models think before answering; 1024 is often used up by the thinking alone.
   // 1024 was the old default: moved up once, a 1024 set since then stays.
   if (!load(K.maxTokensMoved, false)) {
@@ -643,13 +788,11 @@ function layout(): void {
 }
 
 /** What this page runs, so users can check it against the sources. */
-function footer(): HTMLElement {
+function buildInfo(): Child[] {
   const sha = __GIT_SHA__;
   const libRef = __LIB_REF__;
   const link = (href: string, text: string) => h("a", { href, target: "_blank", rel: "noopener noreferrer" }, text);
-  return h(
-    "footer",
-    {},
+  return [
     "App v",
     APP_VERSION,
     " (",
@@ -662,34 +805,90 @@ function footer(): HTMLElement {
     link(LIB_REPO, "routstr-confidential-web"),
     " · ",
     link("./version.json", "version.json"),
-  );
+  ];
 }
 
+/** First run: who can read the chat, and the three steps to an answer. With funds: only the reminder. */
 function emptyState(): HTMLElement {
+  const party = (name: string, what: string, cls = "") => h("li", { class: cls }, h("strong", {}, name), h("span", {}, what));
+  const funded = credential !== undefined;
   return h(
     "div",
     { class: "empty", id: "empty" },
-    h("p", {}, "Every message runs as a confidential session: your browser is the TLS client of the provider, the node only relays encrypted records and inserts its API key, and zero-knowledge proofs keep both sides honest."),
-    h("p", { class: "muted" }, "Fund the wallet (Lightning or Cashu), pick a model, and ask."),
+    h("h2", {}, "Only you and the AI provider can read this chat"),
+    h("p", {}, "Your browser encrypts each message for the provider. The Routstr node in between passes it on and handles the payment, but cannot read it. Your browser checks every step itself."),
+    h(
+      "ul",
+      { class: "path", "aria-label": "Who sees your messages" },
+      party("Your browser", "encrypts and checks"),
+      party("Routstr node", "relays, cannot read", "blind"),
+      party(hostOf(`https://${settings.trustedHost}`), "reads and answers"),
+    ),
+    offerError
+      ? null // the notice above says what to do first
+      : funded
+        ? h("p", { class: "ready" }, balance ? `${formatSats(balance.balance)} in your wallet. ` : "", "Pick a model above and write a message.")
+        : h(
+            "ol",
+            { class: "steps" },
+            h("li", {}, h("span", {}, h("strong", {}, "Add a few hundred sats"), " with Lightning or Cashu. No account needed; you can withdraw the rest."), h("button", { type: "button", class: "primary", onclick: addFunds }, "Add funds")),
+            h("li", {}, h("span", {}, h("strong", {}, "Pick a model."), " The line under it shows what a message costs.")),
+            h("li", {}, h("span", {}, h("strong", {}, "Write a message."), " Each answer comes with a signed receipt you can inspect.")),
+          ),
+    h("p", { class: "muted" }, "Experimental: keep balances small. ", h("button", { type: "button", class: "link", onclick: openHowDialog }, "How does this work?")),
   );
+}
+function renderEmpty(): void {
+  const el = document.getElementById("empty");
+  if (el && !el.contains(document.activeElement)) el.replaceWith(emptyState());
 }
 
 // ─── side panel ─────────────────────────────────────────────────────────────
 
 function renderSide(): void {
   const side = $("side");
+  const restore = panelState(side);
   side.replaceChildren(
-    h("h2", {}, "Costs"),
-    costsCard(),
-    h("h2", {}, "Wallet"),
+    h("h2", { id: "wallet" }, "Wallet"),
     walletCard(),
     h("h2", { id: "verification" }, "Verification"),
-    verificationPanel(),
-    h("h2", {}, "Node"),
+    h("div", { id: "verification-body" }, verificationPanel()),
+    h("h2", { id: "costs-title" }, "Costs"),
+    costsCard(),
+    h("h2", { id: "node" }, "Node"),
     nodeCard(),
-    h("h2", {}, "Events"),
-    h("div", { class: "card log", id: "log" }, ...events.map((l) => h("div", { class: "mono" }, l))),
+    h(
+      "details",
+      { class: "events", ontoggle: () => ($("log").scrollTop = $("log").scrollHeight) },
+      h("summary", {}, "Technical event log"),
+      h("div", { class: "card log", id: "log" }, ...events.map((l) => h("div", { class: "mono" }, l))),
+    ),
   );
+  restore();
+  renderBalance();
+}
+
+/** What is typed, opened and focused in the panel now; the returned function puts it back after a redraw. */
+function panelState(side: HTMLElement): () => void {
+  const typed = [...side.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input[id]:not([type=checkbox]), textarea[id]")].filter(
+    (f) => f.value !== f.defaultValue,
+  );
+  const open = new Set([...side.querySelectorAll("details[open] > summary")].map((e) => e.textContent));
+  const active = document.activeElement;
+  const focus = active instanceof HTMLElement && active.id && side.contains(active) ? active.id : undefined;
+  return () => {
+    for (const f of typed) {
+      const now = document.getElementById(f.id) as HTMLInputElement | HTMLTextAreaElement | null;
+      if (now) now.value = f.value;
+    }
+    for (const e of side.querySelectorAll("details > summary")) if (open.has(e.textContent)) (e.parentElement as HTMLDetailsElement).open = true;
+    if (focus) document.getElementById(focus)?.focus({ preventScroll: true });
+  };
+}
+
+/** Only the verification: an answer that arrives must not wipe a token or key being typed in the wallet. */
+function renderVerification(): void {
+  document.getElementById("verification-body")?.replaceChildren(verificationPanel());
 }
 
 function depositWarningBoxes(): HTMLElement[] {
@@ -715,10 +914,9 @@ function walletCard(): HTMLElement {
     h("div", { id: "key-offers" }, ...keyOfferBoxes()),
   );
   if (credential) {
-    const avail = balance ? balance.balance - balance.reserved : undefined;
     card.append(
       h("div", { class: "balance", id: "bal" }, balance ? formatSats(balance.balance) : "…"),
-      h("div", { class: "muted", id: "bal-sub" }, balanceSub(avail)),
+      h("div", { class: "muted", id: "bal-sub" }, balanceSub()),
       h(
         "details",
         {},
@@ -744,7 +942,7 @@ function walletCard(): HTMLElement {
     );
   } else {
     card.append(
-      h("p", { class: "muted" }, "No funds yet. Pay a Lightning invoice or paste a Cashu token; the node gives you an sk- key that holds the balance."),
+      h("p", {}, "No funds yet. Pay a Lightning invoice or paste a Cashu token; the node gives you an sk- key that holds the balance."),
     );
     const others = Object.keys(nodeKeys).filter((n) => n !== settings.node);
     if (others.length) {
@@ -756,25 +954,26 @@ function walletCard(): HTMLElement {
   card.append(
     h(
       "div",
-      { class: "row" },
-      h("input", { id: "ln-amount", type: "number", min: 1, value: "500", "aria-label": "Amount in sats" }),
-      h("button", { type: "button", onclick: onLightning }, "Lightning"),
+      { class: "row fund" },
+      h("label", { class: "amount" }, h("input", { id: "ln-amount", type: "number", inputMode: "numeric", min: 1, value: String(DEFAULT_TOPUP_SATS), "aria-label": "Amount in sats", oninput: () => { amountTyped = true; renderFundHint(); } }), h("span", { "aria-hidden": "true" }, "sat")),
+      h("button", { type: "button", class: credential ? "" : "primary", onclick: onLightning }, "Lightning invoice"),
     ),
+    h("div", { id: "fund-hint", class: "muted" }),
     h("div", { id: "invoice" }, ...invoiceBoxes()),
     h("p", { class: "muted" }, "Lightning: your wallet may add a routing fee on top of the invoice amount."),
     h(
       "details",
       {},
       h("summary", {}, "Pay with Cashu"),
-      mintFeeLines(),
-      h("textarea", { id: "cashu", rows: 3, placeholder: "cashuB…" }),
+      h("div", { id: "mint-fees" }, mintFeeLines()),
+      h("textarea", { id: "cashu", rows: 3, placeholder: "cashuB…", "aria-label": "Cashu token", autocomplete: "off", spellcheck: false }),
       h("button", { type: "button", onclick: onCashu }, credential ? "Top up" : "Create key"),
     ),
     h(
       "details",
       {},
       h("summary", {}, "Use an existing key"),
-      h("input", { id: "paste-key", placeholder: "sk-…", autocomplete: "off" }),
+      h("input", { id: "paste-key", placeholder: "sk-…", autocomplete: "off", spellcheck: false, "aria-label": "Existing key" }),
       h("button", { type: "button", onclick: onPasteKey }, "Use key"),
     ),
   );
@@ -785,7 +984,7 @@ function walletCard(): HTMLElement {
         {},
         h("summary", {}, "Withdraw (refund)"),
         h("p", { class: "muted" }, "Returns the whole balance as a Cashu token (or to a Lightning address) and empties the key. The mint's input fee or the Lightning routing fee comes out of the amount."),
-        h("input", { id: "refund-ln", placeholder: "Lightning address (optional)" }),
+        h("input", { id: "refund-ln", placeholder: "Lightning address (optional)", "aria-label": "Lightning address (optional)", autocomplete: "off", inputMode: "email" }),
         h("button", { type: "button", id: "refund-btn", onclick: onRefund }, "Withdraw"),
         h("div", { id: "refund-out" }),
       ),
@@ -813,39 +1012,50 @@ function costsCard(): HTMLElement {
   const deposit = offerConnectionDepositMsat(offer);
   const pct = typeof offer.rate_surcharge_pct === "number" ? offer.rate_surcharge_pct : 0;
   card.append(
+    kv([
+      ["prices", "from the node's signed offer, per model"],
+      ["new connection", `about 18 MB of setup data${deposit ? ` and a ${formatSats(deposit)} deposit, released by its first answer` : ", no deposit"}`],
+      ["session fee", sessionFee ? `${formatSats(sessionFee)} once per connection` : "none"],
+      ...(pct ? ([["surcharge", `${pct}%, included in the rates`]] as [string, Child][]) : []),
+    ]),
     h(
-      "p",
+      "details",
       {},
-      h("strong", {}, "Prices: "),
-      "the line under the model shows the selected model's signed rates, a typical message's cost and the balance it needs. ",
-      "You pay the provider-reported usage at those rates",
-      sessionFee ? `, plus a session fee of ${formatSats(sessionFee)} once per connection` : "",
-      pct ? ` (rates include a ${pct}% confidential surcharge)` : "",
-      ". While a request runs, the node holds its worst case (a prompt filling the model's whole context plus the max tokens",
-      abandon || sessionFee ? `, plus the ${formatSats(Math.max(abandon, sessionFee))} fee` : "",
-      ") and releases the rest when it settles. Each answer shows its exact cost from the signed receipt.",
-    ),
-    h(
-      "p",
-      {},
-      h("strong", {}, "Data: "),
-      "a message that opens a new connection first downloads about 18 MB of setup data (the two-party setup and the proofs); later messages on an open connection need little.",
-    ),
-    h(
-      "p",
-      {},
-      h("strong", {}, "Connection deposit: "),
-      deposit
-        ? `opening a connection reserves ${formatSats(deposit)}; the connection's first answer releases it (the receipt says so). A connection that ends without an answer (for example one prepared ahead and never used) loses it, unless the node or the provider failed.`
-        : "this node takes none.",
-    ),
-    h(
-      "p",
-      {},
-      h("strong", {}, "Pre-warming: "),
-      deposit > 0
-        ? `off by default, because on HTTP/2 the open connection already stays warm between messages (for ${idleText(offer)} of idle). Turned on, after your first message the app also keeps a connection prepared (its two-party setup done), so the answer after a longer pause starts faster. It costs nothing if you use it; one you never use costs its ${formatSats(deposit)} deposit. It is only prepared while this page is visible and you have funds for the deposit and one message.`
-        : "after your first message, keeping a connection prepared makes the next answer faster when no connection is open, and costs nothing extra. It is only prepared while this page is visible and you have funds.",
+      h("summary", {}, "What you pay, in full"),
+      h(
+        "p",
+        {},
+        h("strong", {}, "Prices: "),
+        "the line under the model shows the selected model's signed rates, a typical message's cost and the balance it needs. ",
+        "You pay the provider-reported usage at those rates",
+        sessionFee ? `, plus a session fee of ${formatSats(sessionFee)} once per connection` : "",
+        pct ? ` (rates include a ${pct}% confidential surcharge)` : "",
+        ". While a request runs, the node holds its worst case (a prompt filling the model's whole context plus the max tokens",
+        abandon || sessionFee ? `, plus the ${formatSats(Math.max(abandon, sessionFee))} fee` : "",
+        ") and releases the rest when it settles. Each answer shows its exact cost from the signed receipt.",
+      ),
+      h(
+        "p",
+        {},
+        h("strong", {}, "Data: "),
+        "a message that opens a new connection first downloads about 18 MB of setup data (the two-party setup and the proofs); later messages on an open connection need little.",
+      ),
+      h(
+        "p",
+        {},
+        h("strong", {}, "Connection deposit: "),
+        deposit
+          ? `opening a connection reserves ${formatSats(deposit)}; the connection's first answer releases it (the receipt says so). A connection that ends without an answer (for example one prepared ahead and never used) loses it, unless the node or the provider failed.`
+          : "this node takes none.",
+      ),
+      h(
+        "p",
+        {},
+        h("strong", {}, "Pre-warming: "),
+        deposit > 0
+          ? `off by default, because on HTTP/2 the open connection already stays warm between messages (for ${idleText(offer)} of idle). Turned on, after your first message the app also keeps a connection prepared (its two-party setup done), so the answer after a longer pause starts faster. It costs nothing if you use it; one you never use costs its ${formatSats(deposit)} deposit. It is only prepared while this page is visible and you have funds for the deposit and one message.`
+          : "after your first message, keeping a connection prepared makes the next answer faster when no connection is open, and costs nothing extra. It is only prepared while this page is visible and you have funds.",
+      ),
     ),
     h(
       "label",
@@ -867,7 +1077,6 @@ function costsCard(): HTMLElement {
     ),
   );
   if (deposit > 5000) card.append(h("p", { class: "warnbox" }, "This node's connection deposit is above 5 sats, so the app does not pre-warm."));
-  void abandon;
   return card;
 }
 
@@ -880,11 +1089,15 @@ function mintFeeLines(): HTMLElement {
     h(
       "p",
       {},
+      `Mints this node accepts: ${offerMints().map(hostOf).join(", ") || "—"}.`,
+    ),
+    h(
+      "p",
+      {},
       "Cashu mints may charge an input fee when your token is redeemed (and again when you withdraw): ",
       paid.length
-        ? `${paid.map((m) => `${hostOf(m.mint)} ${m.inputFeePpk} ppk`).join(", ")} — that is about ${Math.ceil((paid[0]!.inputFeePpk ?? 0) / 1000)} sat per proof batch of up to ${Math.floor(1000 / Math.max(1, paid[0]!.inputFeePpk ?? 1))} proofs, rounded up.`
+        ? `${paid.map((m) => `${hostOf(m.mint)} ${m.inputFeePpk} ppk`).join(", ")}. That is about ${Math.ceil((paid[0]!.inputFeePpk ?? 0) / 1000)} sat per proof batch of up to ${Math.floor(1000 / Math.max(1, paid[0]!.inputFeePpk ?? 1))} proofs, rounded up.`
         : "the node's mints charge none.",
-      ` Mints this node accepts: ${offerMints().map(hostOf).join(", ") || "—"}.`,
     ),
   );
 }
@@ -893,10 +1106,28 @@ function currentModelOrNull(): ModelPricing | undefined {
   return pricing.find((p) => p.id === modelPicker.value);
 }
 
-function balanceSub(avail?: number): string {
-  return balance
-    ? `${formatSats(avail ?? 0)} available · ${formatSats(balance.reserved)} reserved (requests in flight, connection deposits)`
-    : "loading balance";
+function available(): number | undefined {
+  return balance ? balance.balance - balance.reserved : undefined;
+}
+
+function balanceSub(): string {
+  if (!balance) return balanceFailed ? "The balance could not be read; the app keeps trying." : "loading balance";
+  if (!balance.reserved) return "All of it available.";
+  return `${formatSats(available() ?? 0)} available · ${formatSats(balance.reserved)} reserved (requests in flight, connection deposits)`;
+}
+
+/** Everything that shows the balance, updated in place: what is being typed in the panel stays. */
+function renderBalance(): void {
+  const bal = document.getElementById("bal");
+  if (bal) {
+    bal.textContent = balance ? formatSats(balance.balance) : "…";
+    $("bal-sub").textContent = balanceSub();
+  }
+  $("panel-btn").textContent = !credential ? "Add funds" : balance ? formatSats(balance.balance) : "Wallet";
+  $("panel-btn").classList.toggle("primary", !credential);
+  $("panel-btn").setAttribute("aria-label", !credential ? "Add funds" : balance ? `Wallet, ${formatSats(balance.balance)}` : "Wallet");
+  renderEmpty();
+  renderEstimate();
 }
 
 /** The page's connections to the node (no credentials): framing, state, requests. */
@@ -923,11 +1154,11 @@ function nodeCard(): HTMLElement {
   return h(
     "div",
     { class: "card" },
-    h("div", { class: "field" }, "Node URL", h("input", { id: "set-node", value: settings.node })),
-    h("div", { class: "field" }, "Node key (hex or npub, pinned)", h("input", { id: "set-pubkey", value: settings.pubkey })),
-    h("div", { class: "field" }, "Trusted provider host", h("input", { id: "set-host", value: settings.trustedHost })),
+    h("label", { class: "field" }, "Node URL", h("input", { id: "set-node", value: settings.node, inputMode: "url", autocomplete: "off", spellcheck: false })),
+    h("label", { class: "field" }, "Node key (hex or npub, pinned)", h("input", { id: "set-pubkey", value: settings.pubkey, autocomplete: "off", spellcheck: false })),
+    h("label", { class: "field" }, "Trusted provider host", h("input", { id: "set-host", value: settings.trustedHost, autocomplete: "off", spellcheck: false })),
     h(
-      "div",
+      "label",
       { class: "field" },
       "HTTP to the provider",
       h(
@@ -960,7 +1191,7 @@ function nodeCard(): HTMLElement {
       "div",
       { class: "row" },
       h("button", { type: "button", onclick: onSaveSettings }, "Apply"),
-      h("button", { type: "button", onclick: () => { if (answerRunning()) return; Object.assign(settings, DEFAULTS); save(K.settings, settings); void restart(); } }, "Defaults"),
+      h("button", { type: "button", onclick: () => { if (!answerRunning()) applySettings(DEFAULTS); } }, "Defaults"),
     ),
     offer
       ? kv([
@@ -1133,7 +1364,7 @@ function verificationPanel(): HTMLElement {
         "div",
         { class: "timing-head" },
         h("strong", {}, r.connection === "reused" ? "Timeline (kept connection)" : r.connection === "armed" ? "Timeline (prepared connection)" : "Timeline (new connection)"),
-        h("button", { type: "button", class: "icon-btn", title: "Show larger", "aria-label": "Show the timeline larger", onclick: () => openTimelineDialog(r) }, "⤢"),
+        h("button", { type: "button", class: "icon-btn", title: "Show larger", "aria-label": "Show the timeline larger", onclick: () => openTimelineDialog(r) }, icon("expand")),
         h(
           "label",
           { class: "inline" },
@@ -1143,7 +1374,7 @@ function verificationPanel(): HTMLElement {
             onchange: (e: Event) => {
               showTimingNumbers = (e.target as HTMLInputElement).checked;
               save(K.timingNumbers, showTimingNumbers);
-              renderSide();
+              renderVerification();
             },
           }),
           "numbers",
@@ -1176,6 +1407,7 @@ function openTimelineDialog(r: ConfidentialSessionResult): void {
   const dlg = document.createElement("dialog");
   dlg.id = "wf-dialog";
   dlg.className = "wf-dialog";
+  dlg.setAttribute("aria-label", "Timeline");
   const t = r.timings;
   const ms = (v?: number) => (v === undefined ? "—" : v >= 1000 ? `${(v / 1000).toFixed(2)} s` : `${Math.round(v)} ms`);
   dlg.append(
@@ -1187,7 +1419,7 @@ function openTimelineDialog(r: ConfidentialSessionResult): void {
         {},
         `${r.connection === "reused" ? "Kept connection" : r.connection === "armed" ? "Prepared connection" : "New connection"} (${FRAMING_LABEL[r.framing]}) ${r.images ? "image request · first byte" : "request · first token"} ${ms(r.ttftMs)} · total ${ms(r.totalMs)}`,
       ),
-      h("button", { type: "button", class: "icon-btn", "aria-label": "Close", onclick: () => dlg.close() }, "✕"),
+      h("button", { type: "button", class: "icon-btn", "aria-label": "Close", onclick: () => dlg.close() }, icon("close")),
     ),
     waterfall(t.spans ?? [], { ttftMs: r.ttftMs, numbers: true, large: true }),
     h(
@@ -1218,11 +1450,13 @@ function openHowDialog(): void {
   const dlg = document.createElement("dialog");
   dlg.id = "how-dialog";
   dlg.className = "wf-dialog how-dialog";
+  dlg.setAttribute("aria-label", "How does this work?");
   const link = (href: string, text: string) => h("a", { href, target: "_blank", rel: "noopener noreferrer" }, text);
   const GH = "https://github.com/jooray/";
   const BLOG = "https://juraj.bednar.io/";
-  const iframe = h("iframe", {
-    src: `https://player.vimeo.com/video/${HOW_VIDEO}?badge=0&autopause=0&dnt=1`,
+  // The player (and with it Vimeo) loads only when asked for.
+  const iframe = () => h("iframe", {
+    src: `https://player.vimeo.com/video/${HOW_VIDEO}?badge=0&autopause=0&dnt=1&autoplay=1`,
     title: "A magic show inside a routstr inference request",
     allow: "autoplay; fullscreen; picture-in-picture; clipboard-write; encrypted-media; web-share",
     referrerpolicy: "strict-origin-when-cross-origin",
@@ -1233,13 +1467,21 @@ function openHowDialog(): void {
       "div",
       { class: "wf-dialog-head" },
       h("strong", {}, "How does this work?"),
-      h("button", { type: "button", class: "icon-btn", "aria-label": "Close", onclick: () => dlg.close() }, "✕"),
+      h("button", { type: "button", class: "icon-btn", "aria-label": "Close", onclick: () => dlg.close() }, icon("close")),
     ),
-    h("div", { class: "how-video" }, iframe),
+    h(
+      "ol",
+      { class: "how-steps" },
+      h("li", {}, h("strong", {}, "One connection, two halves of the key. "), "Your browser and the node open the encrypted connection to the AI provider together. Only your browser can read what travels in it; the node adds its provider key, which you never see."),
+      h("li", {}, h("strong", {}, "Proofs instead of trust. "), "Zero-knowledge proofs show the node that you sent the model and limits you pay for, without showing it your text, and show you that the node added only its key."),
+      h("li", {}, h("strong", {}, "A signed receipt. "), "You pay for the usage the provider reported. Your browser checks the node's signature, the usage and the price; \"verified\" under an answer means every check passed."),
+    ),
+    h("p", { class: "warnbox" }, "What it does not hide: the provider reads your messages, as it must to answer. The node sees the model, the limits, the token counts and the times. And you trust whoever serves this page: compare the commits at the end of the page or panel with the sources."),
+    h("div", { class: "how-video" }, h("button", { type: "button", onclick: (e: Event) => (e.currentTarget as HTMLElement).replaceWith(iframe()) }, h("strong", {}, "Play the video"), h("span", {}, "35 minutes, loads from Vimeo"))),
     h(
       "p",
       { class: "muted" },
-      "The protocol told as a magic show (35 minutes, video from Vimeo). The short written version, with the same video: ",
+      "The protocol told as a magic show. The short written version, with the same video: ",
       link(`${BLOG}en/blog-en/2026/10/12/seven-magic-tricks-inside-one-ai-request/`, "Seven magic tricks inside one AI request"),
       ".",
     ),
@@ -1271,18 +1513,20 @@ function renderStatus(): void {
   const op = document.getElementById("offer-pill");
   if (op) {
     op.className = `pill ${offer ? "ok" : offerError ? "bad" : ""}`;
-    op.textContent = offer ? "offer verified" : outdatedNode !== undefined ? `node outdated (v${outdatedNode})` : offerError ? "offer rejected" : "offer: …";
+    op.textContent = offer ? "offer verified" : outdatedNode !== undefined ? `node outdated (v${outdatedNode})` : nodeUnreachable ? "node unreachable" : offerError ? "offer rejected" : "checking node…";
     op.title = offerError ?? (offer ? `signed by ${offer.notary_pubkey}` : "");
   }
   const wp = document.getElementById("warm-pill");
   if (wp) {
+    wp.hidden = prewarmStatus === "off";
     wp.className = `pill ${prewarmStatus === "armed" ? "ok" : ""}`;
     wp.textContent = `pre-warm: ${PREWARM_LABEL[prewarmStatus] ?? prewarmStatus}`;
     wp.title = prewarmStatus === "metered" ? "Pre-warm is off on a metered connection (Save-Data or cellular)" : "Pre-warmed (armed) connection: the 2PC preparation done ahead";
   }
   const hp = document.getElementById("http-pill");
   if (hp) {
-    hp.className = `pill ${nextFraming === "2" ? "ok" : ""}`;
+    hp.hidden = !nextFraming;
+    hp.className = "pill";
     hp.textContent = nextFraming ? FRAMING_LABEL[nextFraming] : "HTTP: …";
     hp.title =
       nextFraming === "2"
@@ -1295,12 +1539,21 @@ function renderStatus(): void {
   }
   const banner = document.getElementById("proto-banner");
   if (banner) {
-    banner.hidden = outdatedNode === undefined;
-    banner.textContent =
-      outdatedNode === undefined
-        ? ""
-        : `This node runs an old protocol (routstr-confidential v${outdatedNode}); this app speaks v3. It cannot serve confidential requests until its operator updates it. Pick another node in the Node panel.`;
+    const text =
+      outdatedNode !== undefined
+        ? `This node runs an old protocol (routstr-confidential v${outdatedNode}); this app speaks v3. It cannot serve confidential requests until its operator updates it. Pick another node in the Node panel.`
+        : (offerError ?? "");
+    banner.hidden = !text;
+    if (banner.dataset.text !== text) {
+      banner.dataset.text = text;
+      banner.replaceChildren(
+        h("p", {}, text),
+        h("button", { type: "button", onclick: () => void restart() }, "Try again"),
+        h("button", { type: "button", onclick: () => showSection("node") }, "Node settings"),
+      );
+    }
   }
+  modelPicker.setPlaceholder(offerError ? "No models: the node is not available" : "Loading models…");
 }
 
 const DEFAULT_MODEL = "deepseek-v4-1-flash-1017-uncensored";
@@ -1317,11 +1570,15 @@ function renderModels(): void {
 /** The model picker's items, by name, with their rates. */
 function renderModelOptions(want: string): void {
   const sorted = [...pricing].sort((a, b) => (a.name ?? a.id).localeCompare(b.name ?? b.id));
+  // Two models can share a name (at different prices): then the id tells them apart.
+  const names = new Map<string, number>();
+  for (const p of sorted) names.set(p.name ?? p.id, (names.get(p.name ?? p.id) ?? 0) + 1);
   modelPicker.setItems(
     sorted.map((p) => ({
       id: p.id,
       label: p.name ?? p.id,
-      detail: `in ${formatSats(p.rates.in * 1000)}/M · out ${formatSats(p.rates.out * 1000)}/M`,
+      note: [(names.get(p.name ?? p.id) ?? 0) > 1 ? p.id : "", visionModels?.has(p.id) ? "reads images" : ""].filter(Boolean).join(" · "),
+      detail: `${formatSats(p.rates.in * 1000)} in · ${formatSats(p.rates.out * 1000)} out per 1M tokens`,
     })),
     want,
   );
@@ -1354,21 +1611,71 @@ function renderEstimate(): void {
       ? reservationMsat(offer, p.rates, { id: p.id, context_length: p.promptLimit }, mt)
       : p.reservationMsat;
   const deposit = p.connectionDepositMsat;
-  el.textContent =
-    `≈ ${formatSats(typical)} per message (≤ ${formatSats(worst)} at ${mt} tokens)` +
-    (resv !== undefined
-      ? ` · needs ${formatSats(resv + deposit)} available (${formatSats(resv)} reserved while it runs${deposit ? ` + ${formatSats(deposit)} deposit for a new connection` : ""})`
-      : "") +
-    (p.sessionFeeMsat ? ` · session fee ${formatSats(p.sessionFeeMsat)} once per connection` : "") +
-    (p.rateSurchargePct ? ` · rates incl. ${p.rateSurchargePct}% surcharge` : "");
+  const need = resv !== undefined ? resv + deposit : undefined;
+  const have = available();
+  const short = need !== undefined && have !== undefined && have < need;
+  modelNeed = need === undefined ? undefined : { name: p.name ?? p.id, msat: need };
+  renderFundHint();
+  el.replaceChildren(
+    `≈ ${formatSats(typical)} per message` +
+      (need !== undefined ? ` · needs ${formatSats(need)} available${short ? `, you have ${formatSats(have)}` : ""}` : "") +
+      (p.sessionFeeMsat ? ` · session fee ${formatSats(p.sessionFeeMsat)} once per connection` : "") +
+      (p.rateSurchargePct ? ` · rates incl. ${p.rateSurchargePct}% surcharge` : ""),
+    h(
+      "span",
+      { class: "est-more" },
+      ` · at most ${formatSats(worst)} at ${mt} tokens` +
+        (resv !== undefined ? ` · ${formatSats(resv)} held while it runs${deposit ? ` + ${formatSats(deposit)} deposit for a new connection` : ""}, unused part returned` : ""),
+    ),
+  );
+  el.classList.toggle("short", short);
   el.classList.remove("too-large");
   const size = attachments.length || turns.some((t) => !t.error && t.images?.length) ? roughBodyBytes() : 0;
   if (size > BODY_LIMIT) {
     el.textContent = tooLargeText(size);
     el.classList.add("too-large");
   } else if (size > BODY_LIMIT * 0.6) {
-    el.textContent += ` · this chat uses ${(size / MIB).toFixed(1)} of the ~${BODY_LIMIT / MIB} MiB a request holds (images are re-sent every message)`;
+    el.append(` · this chat uses ${(size / MIB).toFixed(1)} of the ~${BODY_LIMIT / MIB} MiB a request holds (images are re-sent every message)`);
   }
+}
+
+/** What the selected model needs available (reservation and deposit), from the last estimate. */
+let modelNeed: { name: string; msat: number } | undefined;
+/** Largest top-up the hint offers to fill in; above it, a cheaper model is the better advice. */
+const HINT_MAX_SATS = 2000;
+const DEFAULT_TOPUP_SATS = 500;
+/** The user typed an amount: it is not changed any more. */
+let amountTyped = false;
+
+/**
+ * The amount and the line under it: what the selected model needs is filled in
+ * until the user types an amount, and an amount that is too small for it is
+ * said before the invoice is paid.
+ */
+function renderFundHint(): void {
+  const el = document.getElementById("fund-hint");
+  const input = document.getElementById("ln-amount") as HTMLInputElement | null;
+  if (!el || !input) return;
+  // With a key whose balance is not known yet, nothing is known to be missing.
+  const have = credential ? available() ?? Infinity : 0;
+  const missing = modelNeed && mode === "chat" ? modelNeed.msat - have : 0;
+  const step = missing > 1_000_000 ? 500 : 100;
+  const sats = Math.max(DEFAULT_TOPUP_SATS, Math.ceil(missing / 1000 / step) * step);
+  if (!amountTyped) {
+    input.value = input.defaultValue = String(sats > HINT_MAX_SATS ? DEFAULT_TOPUP_SATS : sats);
+    if (modelNeed && sats > DEFAULT_TOPUP_SATS && sats <= HINT_MAX_SATS) {
+      return el.replaceChildren(
+        h("p", {}, `${sats.toLocaleString()} sat, because ${modelNeed.name} needs ${formatSats(modelNeed.msat)} available to start; what a message does not use comes back. Another model may need less.`),
+      );
+    }
+  }
+  if (!modelNeed || missing <= Math.max(0, Number(input.value) || 0) * 1000) return el.replaceChildren();
+  el.replaceChildren(
+    h("p", {}, `${modelNeed.name} needs ${formatSats(modelNeed.msat)} available to start; what a message does not use comes back. ${sats > HINT_MAX_SATS ? "Another model may need much less." : "Add more, or pick a model that needs less."}`),
+    ...(sats > HINT_MAX_SATS
+      ? []
+      : [h("button", { type: "button", onclick: () => { amountTyped = false; renderFundHint(); } }, `Set ${sats.toLocaleString()} sat`)]),
+  );
 }
 
 function onModelChange(): void {
@@ -1397,7 +1704,6 @@ async function refreshBalance(): Promise<void> {
     balance = undefined;
     return;
   }
-  const had = balance !== undefined;
   const key = credential;
   const nodeApi = api;
   try {
@@ -1405,15 +1711,13 @@ async function refreshBalance(): Promise<void> {
     // The key or the node changed meanwhile: this answer is for another one.
     if (key !== credential || nodeApi !== api) return;
     balance = b;
+    balanceFailed = false;
   } catch (e) {
+    if (key !== credential || nodeApi !== api) return;
+    balanceFailed = true;
     logEvent({ ev: "balance_error", msg: String(e) });
   }
-  const bal = document.getElementById("bal");
-  if (had && bal && balance) {
-    // Update in place: do not wipe what the user is typing in the side panel.
-    bal.textContent = formatSats(balance.balance);
-    $("bal-sub").textContent = balanceSub(balance.balance - balance.reserved);
-  } else renderSide();
+  renderBalance();
 }
 
 /** The signed offer's mints: the node's text, so only strings that are http(s) URLs. */
@@ -1470,7 +1774,9 @@ function setCredential(key: string | undefined): void {
 function applyCredential(): void {
   credential = nodeKeys[activeNode];
   balance = undefined;
+  balanceFailed = false;
   client?.setCredential(credential);
+  renderSide();
   void refreshBalance().then(() => {
     const p = currentModel();
     if (p) client?.prepare(p.id, maxTokens());
@@ -1743,6 +2049,13 @@ function pollInvoice(inv: PendingInvoice, now = false): Promise<void> {
   return ask;
 }
 
+// The user is back from the wallet app, or the network is: ask at once.
+function pollInvoices(): void {
+  if (document.visibilityState === "visible") for (const inv of [...invoices]) void pollInvoice(inv);
+}
+document.addEventListener("visibilitychange", pollInvoices);
+window.addEventListener("online", pollInvoices);
+
 function watchInvoice(inv: PendingInvoice): void {
   if (invoicePolls.has(inv.id)) return;
   let last = 0;
@@ -1899,10 +2212,10 @@ function onPasteKey(): void {
   if (answerRunning()) return;
   const field = $<HTMLInputElement>("paste-key");
   const k = field.value.trim();
-  if (!k.startsWith("sk-")) return toast("Expected an sk- key");
+  if (!k.startsWith("sk-")) return toast('A key starts with "sk-". Paste the whole key.');
   field.value = "";
   replaceKey(activeNode, k);
-  if (keyOffers.some((o) => o.other)) toast("Key changed. The key used before stays listed in the wallet until you forget it.", 8000);
+  toast(keyOffers.some((o) => o.other) ? "Key in use for this node. The key used before stays listed in the wallet until you forget it." : "Key in use for this node.", 8000);
 }
 
 function refundTokenBox(): HTMLElement[] {
@@ -1911,7 +2224,7 @@ function refundTokenBox(): HTMLElement[] {
       "div",
       { class: "warnbox" },
       h("p", { class: "check" }, "Withdrawn as a Cashu token. Redeem it in any Cashu wallet; it exists only here until you do:"),
-      h("textarea", { rows: 4, readOnly: true, value: token }),
+      h("textarea", { rows: 4, readOnly: true, value: token, "aria-label": "Withdrawn Cashu token" }),
       h(
         "div",
         { class: "row" },
@@ -2035,21 +2348,75 @@ function reasoningParam(): { reasoning_effort?: string } {
   return v === "default" ? {} : { reasoning_effort: v };
 }
 
+/** Puts the conversation "New chat" cleared back, while its toast shows. */
+let undoClear: (() => void) | undefined;
+let undoTimer: ReturnType<typeof setTimeout> | undefined;
+const UNDO_MS = 10_000;
+function offerUndo(): void {
+  const was = { turns: [...turns], attachments, selected, shown: [...$("messages").childNodes] };
+  undoClear = () => {
+    endUndo();
+    turns.push(...was.turns);
+    // Images attached since then stay; otherwise the ones that were there return.
+    if (!attachments.length) attachments = was.attachments;
+    selected = was.selected;
+    $("messages").replaceChildren(...was.shown);
+    renderAttachments();
+    renderVerification();
+    followAnswer(true);
+  };
+  clearTimeout(undoTimer);
+  undoTimer = setTimeout(endUndo, UNDO_MS);
+  toast("New chat started.", UNDO_MS, h("button", { type: "button", id: "undo-clear", onclick: () => undoClear?.() }, "Undo"));
+}
+function endUndo(): void {
+  if (!undoClear) return;
+  undoClear = undefined;
+  clearTimeout(undoTimer);
+  if (document.getElementById("undo-clear")) $("toast").textContent = "";
+  idle();
+}
+
 function clearChat(): void {
   if (busy) return toast("Wait for the current answer to finish");
+  if (turns.length) offerUndo();
   turns.length = 0;
   attachments = [];
   renderAttachments();
   selected = undefined;
   $("messages").replaceChildren(emptyState());
-  renderSide();
+  onMessagesScroll();
+  renderVerification();
   renderEstimate();
   idle();
 }
 
+// The view follows the answer while it grows, until the reader scrolls up;
+// coming back to the end (or "Latest") follows again.
+let following = true;
+let lastScrollTop = 0;
+function onMessagesScroll(): void {
+  const m = $("messages");
+  const gap = m.scrollHeight - m.scrollTop - m.clientHeight;
+  if (gap < 40) following = true;
+  else if (m.scrollTop < lastScrollTop) following = false;
+  lastScrollTop = m.scrollTop;
+  $("to-latest").hidden = mode === "image" || following || gap < 160;
+}
+function followAnswer(force = false): void {
+  if (force) following = true;
+  const m = $("messages");
+  if (following) m.scrollTop = m.scrollHeight;
+  onMessagesScroll();
+}
+/** Runs after the browser laid the growing answer out, so its last line is never left below the edge. */
+const answerSize = new ResizeObserver(() => {
+  if (busy) followAnswer();
+});
+
 function addTurn(role: Turn["role"], content: string, images?: string[]): Turn {
   document.getElementById("empty")?.remove();
-  const el = h("div", { class: `msg ${role}` }, role === "assistant" ? "" : content);
+  const el = h("div", { class: `msg ${role}`, role: "article", "aria-label": role === "user" ? "Your message" : "Answer" }, role === "assistant" ? "" : content);
   if (images?.length) el.prepend(h("div", { class: "msg-images" }, ...images.map((src) => h("img", { src, alt: "attached image" }))));
   if (role === "assistant" && content) {
     const body = h("div", { class: "md" }, "");
@@ -2059,24 +2426,60 @@ function addTurn(role: Turn["role"], content: string, images?: string[]): Turn {
   const t: Turn = { role, content, el, images };
   $("messages").append(el);
   turns.push(t);
-  el.scrollIntoView({ block: "end" });
+  followAnswer(true);
   return t;
 }
 
 function selectTurn(t: Turn): void {
   selected = t;
   for (const x of turns) x.el.classList.remove("selected");
-  renderSide();
+  renderVerification();
+}
+
+/** An answer's buttons: its text to the clipboard, and what was verified. */
+function answerButtons(t: Turn): HTMLElement[] {
+  return [
+    ...(t.content.trim() && !t.error ? [h("button", { type: "button", onclick: () => copy(t.content, "Answer copied") }, "copy")] : []),
+    h("button", { type: "button", onclick: () => showDetails(t) }, "details"),
+  ];
+}
+
+/** After a failure: the message goes back into the box, and the failed pair leaves the chat (it is not sent again as history). */
+function editAgain(question: Turn, answer: Turn): HTMLElement {
+  return h(
+    "button",
+    {
+      type: "button",
+      onclick: () => {
+        const ta = $<HTMLTextAreaElement>("prompt");
+        if (busy) return toast("Wait for the current answer to finish");
+        if (ta.value.trim() || attachments.length) return toast("Send or clear what is in the message box first");
+        for (const t of [question, answer]) {
+          const i = turns.indexOf(t);
+          if (i >= 0) turns.splice(i, 1);
+          t.el.remove();
+        }
+        ta.value = question.content;
+        attachments = question.images ?? [];
+        if (selected === answer) {
+          selected = undefined;
+          renderVerification();
+        }
+        if (!turns.length) $("messages").replaceChildren(emptyState());
+        renderAttachments();
+        ta.focus();
+      },
+    },
+    "edit and resend",
+  );
 }
 
 /** "details": select this answer and bring its verification into view. */
 function showDetails(t: Turn): void {
   selectTurn(t);
   if (turns.filter((x) => x.role === "assistant").length > 1) t.el.classList.add("selected");
-  const v = document.getElementById("verification");
-  if (!v) return;
-  v.scrollIntoView({ behavior: "smooth", block: "start" });
-  const panel = v.nextElementSibling;
+  showSection("verification");
+  const panel = document.getElementById("verification-body")?.firstElementChild;
   panel?.classList.remove("flash");
   void (panel as HTMLElement | null)?.offsetWidth; // restart the animation
   panel?.classList.add("flash");
@@ -2091,10 +2494,13 @@ async function onSend(e: Event): Promise<void> {
   const text = ta.value.trim();
   if (!text && !attachments.length) return;
   const p = currentModel();
-  if (!p) return toast("No confidential model available");
-  if (!credential) return toast("Fund the wallet first (Lightning or Cashu)");
+  if (!p) return toast(offerError ? "This node is not available: see the message at the top of the chat" : "Still loading the node's models");
+  if (!credential) {
+    toast("Add funds first (Lightning or Cashu). Your message stays in the box.");
+    return addFunds();
+  }
   const withImages = attachments.length > 0 || turns.some((t) => !t.error && t.images?.length);
-  if (withImages && !acceptsImages(p.id)) return toast(`${p.name ?? p.id} does not accept images: pick a vision model, or start a new chat`);
+  if (withImages && !acceptsImages(p.id)) return toast(`${noImagesText(p)}, or start a new chat`);
   // The relay takes at most 8 MiB per request, and every earlier image is sent
   // again: refuse here, with what to do, rather than fail at the relay.
   const size = bodyBytes({
@@ -2108,17 +2514,9 @@ async function onSend(e: Event): Promise<void> {
     renderEstimate();
     return toast(tooLargeText(size), 15000);
   }
+  endUndo();
   ta.value = "";
   const question = addTurn("user", text, attachments.length ? attachments : undefined);
-  // A question that got no answer leaves the conversation (it would be sent,
-  // and paid for, again with every later message) and returns to the box.
-  const giveBack = (why: string) => {
-    question.error = why;
-    if (ta.value.trim() || attachments.length || preparing) return;
-    ta.value = text;
-    attachments = question.images ?? [];
-    renderAttachments();
-  };
   attachments = [];
   renderAttachments();
   // An empty answer (cut off while reasoning) is not sent back as history.
@@ -2134,6 +2532,8 @@ async function onSend(e: Event): Promise<void> {
   let finish: string | null | undefined;
   const meta = h("div", { class: "meta" });
   answer.el.replaceChildren(thinking, body, meta);
+  answer.el.setAttribute("aria-busy", "true");
+  answerSize.observe(answer.el);
   answer.meta = meta;
   const chatProgress = progressLine("chat", meta, "Starting a confidential request…");
   activeProgress = chatProgress;
@@ -2162,13 +2562,11 @@ async function onSend(e: Event): Promise<void> {
         thinkingText.textContent = reasoning;
         if (!answer.content) thinking.querySelector("summary")!.textContent = `thinking… (${reasoning.length.toLocaleString()} characters)`;
         thinkingText.scrollTop = thinkingText.scrollHeight;
-        answer.el.scrollIntoView({ block: "end" });
       }
       const d = delta?.content;
       if (d) {
         answer.content += d;
         view.set(answer.content);
-        answer.el.scrollIntoView({ block: "end" });
       }
     }
     view.flush();
@@ -2216,7 +2614,7 @@ async function onSend(e: Event): Promise<void> {
       // there is no answer to show, only what happened.
       body.replaceChildren(providerErrorNotice(r));
       answer.el.classList.add("provider-error");
-      giveBack(`HTTP ${r.http.status}`);
+      question.error = `HTTP ${r.http.status}`;
     }
     meta.replaceChildren(
       h("span", { class: "check" }, r.http.status >= 400 ? "receipt verified" : "verified"),
@@ -2230,8 +2628,10 @@ async function onSend(e: Event): Promise<void> {
       h("span", {}, `total ${((performance.now() - t0) / 1000).toFixed(1)} s`),
       h("span", {}, usage ? `${usage.prompt_tokens}/${usage.completion_tokens} tok` : ""),
       h("span", {}, formatSats(r.costMsats ?? 0)),
-      h("button", { type: "button", onclick: () => showDetails(answer) }, "details"),
+      ...(r.http.status >= 400 ? [editAgain(question, answer)] : []),
+      ...answerButtons(answer),
     );
+    announce(r.http.status >= 400 ? "The provider refused the message." : "The answer is complete and verified.");
     selectTurn(answer);
   } catch (err) {
     // Stopped after the request reached the provider: the session still
@@ -2257,12 +2657,18 @@ async function onSend(e: Event): Promise<void> {
     answer.el.classList.add("error");
     if (!answer.content) {
       body.textContent = "";
-      giveBack(msg);
+      // Without an answer the question is not history: it would be sent, and
+      // paid for, again with every later message. "edit and resend" takes it back.
+      question.error = msg;
     }
-    meta.replaceChildren(h("span", { class: "cross" }, msg), h("button", { type: "button", onclick: () => showDetails(answer) }, "details"));
+    meta.replaceChildren(h("span", { class: "cross" }, msg), editAgain(question, answer), ...answerButtons(answer));
+    announce(msg);
     selectTurn(answer);
   } finally {
     if (activeProgress === chatProgress) activeProgress = undefined;
+    answer.el.removeAttribute("aria-busy");
+    answerSize.unobserve(answer.el);
+    followAnswer();
     busy = false;
     $<HTMLButtonElement>("send").disabled = false;
     void refreshBalance();
@@ -2336,7 +2742,7 @@ async function prepareImage(file: File): Promise<string> {
 
 async function addAttachments(files: File[]): Promise<void> {
   const p = currentModel();
-  if (p && !acceptsImages(p.id)) return toast(`${p.name ?? p.id} does not accept images: pick a vision model`);
+  if (p && !acceptsImages(p.id)) return toast(noImagesText(p));
   for (const f of files) {
     if (attachments.length >= IMAGE_MAX_COUNT) {
       toast(`At most ${IMAGE_MAX_COUNT} images per message`);
@@ -2365,12 +2771,16 @@ function renderAttachments(): void {
         "div",
         { class: "attachment" },
         h("img", { src, alt: `attachment ${i + 1}` }),
-        h("button", { type: "button", title: "Remove", "aria-label": "Remove image", onclick: () => { attachments.splice(i, 1); renderAttachments(); idle(); } }, "×"),
+        h("button", { type: "button", title: "Remove", "aria-label": "Remove image", onclick: () => { attachments.splice(i, 1); renderAttachments(); idle(); } }, icon("close")),
       ),
     ),
-    h("span", { class: "muted" }, `Encrypted to the provider, billed as input tokens, and re-sent with every later message in this chat. A request holds about ${BODY_LIMIT / MIB} MiB; when a chat with images reaches that, start a new chat.`),
+    h("span", { class: "muted" }, `Encrypted to the provider, billed as input tokens, and sent (and billed) again with every later message in this chat. A request holds about ${BODY_LIMIT / MIB} MiB.`),
   );
   renderEstimate();
+}
+
+function noImagesText(p: ModelPricing): string {
+  return `${p.name ?? p.id} does not accept images: pick a model that reads images`;
 }
 
 /** The attach button: off for models the node lists as text-only. */
@@ -2379,8 +2789,8 @@ function renderAttach(): void {
   const p = currentModel();
   if (!b || !p) return;
   const ok = acceptsImages(p.id);
-  b.disabled = !ok;
-  b.title = ok ? "Attach an image" : `${p.name ?? p.id} does not accept image input`;
+  b.setAttribute("aria-disabled", String(!ok));
+  b.title = ok ? "Attach an image" : noImagesText(p);
 }
 
 /** The provider's own error message from an error body (JSON `error.message`, `error`, `message` or `detail`), if any. */
@@ -2693,11 +3103,15 @@ function renderImageEstimate(): void {
   const fee = offerSessionFeeMsat(offer!);
   const total = c.variant.msat_per_image * c.count + fee;
   const abandon = offerAbandonFeeMsat(offer!);
-  el.textContent =
-    `${formatSats(c.variant.msat_per_image)} per image · ${formatSats(total)} for ${c.count}` +
-    (fee ? ` (incl. session fee ${formatSats(fee)})` : "") +
-    ` · about ${SETUP_MB_PER_IMAGE} MB of setup data on a new connection (on HTTP/2 an image reuses the chat's open connection)` +
-    (abandon ? ` · cancelled before sending: the deposit or ${formatSats(abandon)}` : "");
+  el.replaceChildren(
+    `${formatSats(c.variant.msat_per_image)} per image · ${formatSats(total)} for ${c.count}` + (fee ? ` (incl. session fee ${formatSats(fee)})` : ""),
+    h(
+      "span",
+      { class: "est-more" },
+      ` · about ${SETUP_MB_PER_IMAGE} MB of setup data on a new connection (on HTTP/2 an image reuses the chat's open connection)` +
+        (abandon ? ` · cancelling before it is sent costs the deposit or ${formatSats(abandon)}` : ""),
+    ),
+  );
 }
 
 function setMode(m: "chat" | "image"): void {
@@ -2715,14 +3129,14 @@ function applyMode(): void {
   $("gallery").hidden = !image;
   $("mode-chat").setAttribute("aria-pressed", String(!image));
   $("mode-image").setAttribute("aria-pressed", String(image));
-  $<HTMLTextAreaElement>("prompt").placeholder = image
-    ? "Describe the image. The node relays it encrypted; it sees only the model, resolution and count it charges for."
-    : "Ask something. The node relays it encrypted; only the provider and you can read it.";
+  $<HTMLTextAreaElement>("prompt").placeholder = placeholder();
   $("send").textContent = image ? "Generate" : "Send";
   $("attach").hidden = image;
   $("attachments").hidden = image || !attachments.length;
   if (image && !galleryLoaded) void loadGallery();
   if (image) renderImageEstimate();
+  onMessagesScroll();
+  renderFundHint();
 }
 
 async function loadGallery(): Promise<void> {
@@ -2730,7 +3144,7 @@ async function loadGallery(): Promise<void> {
   const g = $("gallery");
   const stored = await listImages();
   if (!stored.length) {
-    g.replaceChildren(h("div", { class: "empty", id: "gallery-empty" }, h("p", {}, "Images you generate appear here. They are kept only in this browser."), h("p", { class: "muted" }, "Each image is a confidential request (on HTTP/2 it reuses the chat's open connection): the provider receives your prompt encrypted end to end, and the node charges the signed flat price.")));
+    g.replaceChildren(h("div", { class: "empty", id: "gallery-empty" }, h("h2", {}, "Images you generate appear here"), h("p", {}, "They are kept only in this browser, with their prompts, until you delete them."), h("p", { class: "muted" }, "Each image is a confidential request (on HTTP/2 it reuses the chat's open connection): the provider receives your prompt encrypted end to end, and the node charges the signed flat price.")));
     return;
   }
   g.replaceChildren(...stored.map((img) => imageTile(img)));
@@ -2759,6 +3173,7 @@ function imageTile(img: StoredImage, result?: ConfidentialSessionResult): HTMLEl
           {
             type: "button",
             onclick: async () => {
+              if (!confirm("Delete this image and its prompt from this browser? This cannot be undone.")) return;
               if (img.id !== undefined) await deleteImage(img.id);
               URL.revokeObjectURL(url);
               tile.remove();
@@ -2772,10 +3187,10 @@ function imageTile(img: StoredImage, result?: ConfidentialSessionResult): HTMLEl
   return tile;
 }
 
-function showImageDetails(el: HTMLElement, result: ConfidentialSessionResult): void {
+function showImageDetails(el: HTMLElement, result: ConfidentialSessionResult, show = true): void {
   selected = { role: "assistant", content: "", el, result };
-  renderSide();
-  document.getElementById("verification")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  renderVerification();
+  if (show) showSection("verification");
 }
 
 /** On a metered connection, say once what an image request costs in data. */
@@ -2855,7 +3270,10 @@ async function onSendImage(): Promise<void> {
   const ta = $<HTMLTextAreaElement>("prompt");
   const prompt = ta.value.trim();
   if (!prompt) return;
-  if (!credential) return toast("Fund the wallet first (Lightning or Cashu)");
+  if (!credential) {
+    toast("Add funds first (Lightning or Cashu). Your prompt stays in the box.");
+    return addFunds();
+  }
   if (!imagesOffer()) return toast("This node does not offer confidential image generation");
   const c = imageChoice();
   if (!c) return toast("No image model available");
@@ -2932,7 +3350,7 @@ async function onSendImage(): Promise<void> {
       ? h("div", { class: "msg assistant error" }, h("div", {}, prompt), h("div", { class: "notice" }, `Charged, but: ${warnings.join("; ")}.`))
       : null;
     card.replaceWith(...(note ? [note] : []), ...tiles);
-    if (tiles[0]) showImageDetails(tiles[0], out.confidential);
+    if (tiles[0]) showImageDetails(tiles[0], out.confidential, !narrow.matches);
   } catch (err) {
     activeProgress = undefined;
     if (ctrl.signal.aborted) {
@@ -2982,17 +3400,20 @@ function onSaveSettings(): void {
   } catch (e) {
     return toast(`Settings not saved: ${e instanceof Error ? e.message : e}`, 8000);
   }
-  $<HTMLInputElement>("set-node").value = next.node;
+  applySettings(next);
+}
+
+function applySettings(next: typeof settings): void {
   Object.assign(settings, next);
   save(K.settings, settings);
+  $<HTMLInputElement>("set-node").value = settings.node;
+  $<HTMLInputElement>("set-pubkey").value = settings.pubkey;
+  $<HTMLInputElement>("set-host").value = settings.trustedHost;
   void restart();
 }
 
 /** Counts `restart` calls: what an earlier one still waits for is not this node's. */
 let restarts = 0;
-/** The node could not be reached (not: its offer was refused): worth asking again. */
-let nodeUnreachable = false;
-
 /** Ask again after a failed start: the device was offline, or the node was restarting. */
 function retryNode(): void {
   if (nodeUnreachable && !busy && document.visibilityState === "visible") void restart();
@@ -3003,7 +3424,6 @@ setInterval(retryNode, 30_000);
 
 async function restart(): Promise<void> {
   const run = ++restarts;
-  nodeUnreachable = false;
   // A key belongs to the node that issued it: a new node URL gets its own
   // key (or none), never the previous node's.
   if (settings.node !== activeNode) {
@@ -3024,6 +3444,7 @@ async function restart(): Promise<void> {
   offerError = undefined;
   offerErrorDetail = undefined;
   outdatedNode = undefined;
+  nodeUnreachable = false;
   nextFraming = undefined;
   pricing = [];
   let made = false;
@@ -3048,6 +3469,7 @@ async function restart(): Promise<void> {
     void client!.models().then((list) => {
       if (run !== restarts) return;
       visionModels = imageInputModels(list);
+      if (pricing.length) renderModelOptions(modelPicker.value);
       renderAttach();
     }, () => undefined);
     renderModels();
@@ -3055,14 +3477,14 @@ async function restart(): Promise<void> {
     void mintInputFees(offerMints()).then((f) => {
       if (run !== restarts) return;
       mintFees = f;
-      renderSide();
+      document.getElementById("mint-fees")?.replaceChildren(mintFeeLines());
     });
   } catch (e) {
     if (run !== restarts) return;
-    nodeUnreachable = e instanceof OfferUnavailableError || !(e instanceof ConfidentialError);
     offerError = friendlyError(e);
     offerErrorDetail = errorDetail(e);
     if (e instanceof NodeProtocolOutdatedError) outdatedNode = e.nodeVersion;
+    nodeUnreachable = (e as { code?: unknown } | undefined)?.code === "offer_unavailable";
   }
   void updateFraming();
   renderStatus();
@@ -3071,6 +3493,23 @@ async function restart(): Promise<void> {
   const p = currentModel();
   if (p) client?.prepare(p.id, maxTokens());
 }
+
+// iOS keeps the page's height when its keyboard opens and scrolls the message
+// box under it: size the app to what is visible instead (style.css, --vvh).
+function fitKeyboard(): void {
+  const vv = window.visualViewport;
+  if (!vv) return;
+  const keyboard = vv.scale === 1 && window.innerHeight - vv.height > 120;
+  document.documentElement.classList.toggle("keyboard", keyboard);
+  if (!keyboard) {
+    document.documentElement.style.removeProperty("--vvh");
+    return;
+  }
+  document.documentElement.style.setProperty("--vvh", `${Math.round(vv.height)}px`);
+  window.scrollTo(0, 0);
+  followAnswer();
+}
+window.visualViewport?.addEventListener("resize", fitKeyboard);
 
 window.addEventListener("beforeunload", (e) => {
   // An automatic update reload has stashed everything below for this tab.
@@ -3091,6 +3530,6 @@ restoreTurns();
 renderSide();
 for (const inv of invoices) watchInvoice(inv);
 // Attached images are too large to keep over a reload: an update waits for them.
-setupPwa({ isBusy: () => busy || walletOps > 0 || preparing > 0 || attachments.length > 0, toast, beforeReload: stashForReload });
+setupPwa({ isBusy: () => busy || walletOps > 0 || preparing > 0 || attachments.length > 0 || !!undoClear, toast, beforeReload: stashForReload });
 void restart();
 setInterval(() => void refreshBalance(), 60_000);

@@ -196,14 +196,14 @@ await page.click("button:has-text('Lightning')");
 await page.waitForFunction(() => document.querySelectorAll("#invoice .invoice").length === 2);
 await page.waitForTimeout(3500);
 check("a second invoice does not stop the first one's poll", (statusPolls.inv1 ?? 0) >= 1 && (statusPolls.inv2 ?? 0) >= 1, JSON.stringify(statusPolls));
-check("pending invoices kept in sessionStorage", (await page.evaluate(() => JSON.parse(sessionStorage.getItem("rc:invoices") ?? "[]").length)) === 2);
+check("pending invoices kept in local storage", (await page.evaluate(() => JSON.parse(localStorage.getItem("rc:invoices") ?? "[]").length)) === 2);
 check("each invoice shown as a QR code", (await page.locator("#invoice .invoice .qr img").count()) === 2);
 // An invoice for another amount than the one entered is refused, not shown to be paid.
 invoiceSatsOverride = 1000;
 await page.click("button:has-text('Lightning')");
 await page.waitForTimeout(1500);
 check("an invoice for another amount is not shown", (await page.locator("#invoice .invoice").count()) === 2);
-check("an invoice for another amount is not kept", (await page.evaluate(() => JSON.parse(sessionStorage.getItem("rc:invoices") ?? "[]").length)) === 2);
+check("an invoice for another amount is not kept", (await page.evaluate(() => JSON.parse(localStorage.getItem("rc:invoices") ?? "[]").length)) === 2);
 check("the node's mints: the URL's host, the entry that is not a URL left out", /Mints this node accepts: mint\.test\./.test((await page.textContent("#side")) ?? ""));
 
 // Automatic update reload: a key kept only in memory, a withdrawn token and the invoices survive.
