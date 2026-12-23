@@ -77,6 +77,8 @@ const K = {
   imgAspect: "rc:img-aspect",
   imgCount: "rc:img-count",
   meteredWarned: "rc:metered-warned",
+  /** Keys that are not in use but may hold funds, until the user takes or forgets each (only with "remember"). */
+  keyOffers: "rc:key-offers",
   /** Withdrawn Cashu tokens the user has not confirmed as saved yet. */
   refundTokens: "rc:refund-tokens",
 };
@@ -162,19 +164,53 @@ if (typeof legacyKey === "string" && legacyKey && !nodeKeys[settings.node]) node
 // closing a funded tab. An install that already stored a key before this
 // default changed keeps it until the user unticks the box.
 let remember = load<boolean>(K.remember, Object.keys(nodeKeys).length > 0);
-function persistKeys(): void {
-  save(K.credentials, remember && Object.keys(nodeKeys).length ? nodeKeys : undefined);
+/** The keys in local storage now: every tab of this app shares it. */
+function storedKeys(): Record<string, string> {
+  return stringMap(load<unknown>(K.credentials, {}));
+}
+/**
+ * Store this tab's key for `node`, when "remember" is on. Only this node's
+ * entry changes, and a key another tab stored there meanwhile (not
+ * `previous`, the one this tab replaces) is listed in the wallet, not lost.
+ */
+function persistKey(node: string, previous?: string): void {
+  if (!remember) return;
+  const all = storedKeys();
+  const key = nodeKeys[node];
+  const other = all[node];
+  if (other && other !== key && other !== previous) addKeyOffer({ node, key: other, amountSats: 0, other: true });
+  if (key) all[node] = key;
+  else delete all[node];
+  save(K.credentials, Object.keys(all).length ? all : undefined);
 }
 if (legacyKey !== undefined) {
+  persistKey(settings.node);
   save(K.credential, undefined);
-  persistKeys();
 }
 
-/** A paid Lightning invoice whose key differs from the key in use: shown, never swapped in silently. */
+/**
+ * A key that is not in use: from a paid Lightning invoice or a Cashu token
+ * while another key was, or (`other`) one that was in use before. Shown, never
+ * swapped in or dropped silently.
+ */
 interface KeyOffer {
   node: string;
   key: string;
   amountSats: number;
+  other?: boolean;
+}
+function isKeyOffer(o: unknown): o is KeyOffer {
+  const k = o as Partial<KeyOffer> | null | undefined;
+  return !!k && typeof k.node === "string" && typeof k.key === "string" && typeof k.amountSats === "number";
+}
+const sameKey = (a: KeyOffer) => (b: unknown) => isKeyOffer(b) && b.node === a.node && b.key === a.key;
+function addKeyOffer(o: KeyOffer): void {
+  if (!keyOffers.some(sameKey(o))) keyOffers.push(o);
+  if (remember) changeList(K.keyOffers, (l) => (l.some(sameKey(o)) ? l : [...l, o]));
+}
+function dropKeyOffer(o: KeyOffer): void {
+  keyOffers = keyOffers.filter((x) => !sameKey(o)(x));
+  changeList(K.keyOffers, (l) => l.filter((x) => !sameKey(o)(x)));
 }
 /**
  * Cashu tokens from Withdraw, shown until the user says each is saved. The
@@ -198,7 +234,7 @@ function dropRefundToken(token: string): void {
   refundTokens = refundTokens.filter((t) => t.token !== token);
   changeList(K.refundTokens, (l) => l.filter((t) => t !== token));
 }
-let keyOffers: KeyOffer[] = [];
+let keyOffers: KeyOffer[] = remember ? loadList(K.keyOffers).filter(isKeyOffer) : [];
 /** Set once an automatic reload has stashed the state: the unload guard then stays quiet. */
 let autoReloading = false;
 /** The conversation an automatic update reload stashed (text only), shown again once at boot. */
@@ -223,11 +259,7 @@ const STASH_TURNS_BYTES = 1024 * 1024;
     for (const t of [s.refundToken, ...(Array.isArray(s.refundTokens) ? s.refundTokens : [])]) {
       if (typeof t === "string" && t) addRefundToken(t);
     }
-    if (Array.isArray(s.keyOffers)) {
-      keyOffers = s.keyOffers.filter(
-        (o): o is KeyOffer => !!o && typeof o.node === "string" && typeof o.key === "string" && typeof o.amountSats === "number",
-      );
-    }
+    if (Array.isArray(s.keyOffers)) for (const o of s.keyOffers.filter(isKeyOffer)) addKeyOffer(o);
   }
 }
 /** Before an automatic update reload: keep in this tab what lives only in memory. */
@@ -679,12 +711,9 @@ function walletCard(): HTMLElement {
           { class: "inline" },
           h("input", {
             type: "checkbox",
+            id: "remember",
             checked: remember,
-            onchange: (e: Event) => {
-              remember = (e.target as HTMLInputElement).checked;
-              save(K.remember, remember);
-              persistKeys();
-            },
+            onchange: (e: Event) => setRemember((e.target as HTMLInputElement).checked),
           }),
           "Remember on this device",
         ),
@@ -1388,7 +1417,7 @@ function hostOf(url: string): string {
 
 /** What to tell the user about a new funded key: copy it, and whether it is stored. */
 function fundedKeyNotice(what: string): string {
-  return remember
+  return remember && nodeKeys[activeNode] === storedKeys()[activeNode]
     ? `${what} The key is remembered on this device; copy it too, so the balance is not lost if site data is cleared.`
     : `${what} Copy your key (Wallet → Your key): it is kept only in this tab unless you tick "Remember on this device".`;
 }
@@ -1404,12 +1433,18 @@ function answerRunning(): boolean {
 
 /** Use `key` for the current node (kept per node; stored only when "remember" is on). */
 function setCredential(key: string | undefined): void {
-  credential = key;
-  balance = undefined;
+  const previous = nodeKeys[activeNode];
   if (key) nodeKeys[activeNode] = key;
   else delete nodeKeys[activeNode];
-  persistKeys();
-  client?.setCredential(key);
+  persistKey(activeNode, previous);
+  applyCredential();
+}
+
+/** Talk to the current node with the key this tab holds for it. */
+function applyCredential(): void {
+  credential = nodeKeys[activeNode];
+  balance = undefined;
+  client?.setCredential(credential);
   void refreshBalance().then(() => {
     const p = currentModel();
     if (p) client?.prepare(p.id, maxTokens());
@@ -1420,10 +1455,61 @@ function setCredential(key: string | undefined): void {
 function adoptKey(node: string, key: string): void {
   if (node === activeNode) setCredential(key);
   else {
+    const previous = nodeKeys[node];
     nodeKeys[node] = key;
-    persistKeys();
+    persistKey(node, previous);
   }
 }
+
+/** Adopt `key`; the key it replaces stays listed in the wallet, unless the node said it is empty. */
+function replaceKey(node: string, key: string): void {
+  const old = nodeKeys[node];
+  const empty = node === activeNode && balance?.balance === 0;
+  if (old && old !== key && !empty) addKeyOffer({ node, key: old, amountSats: 0, other: true });
+  adoptKey(node, key);
+  renderKeyOffers();
+}
+
+/** Take the keys another tab stored for nodes this tab has no key for. */
+function takeStoredKeys(): void {
+  for (const [node, key] of Object.entries(remember ? storedKeys() : {})) {
+    if (nodeKeys[node]) continue;
+    nodeKeys[node] = key;
+    if (node === activeNode) applyCredential();
+  }
+}
+
+/** "Remember on this device": on, this tab's keys are stored; off, every stored key goes (this tab keeps them in memory). */
+function setRemember(on: boolean): void {
+  if (on) {
+    remember = true;
+    for (const node of Object.keys(nodeKeys)) persistKey(node);
+    for (const o of keyOffers) addKeyOffer(o);
+  } else {
+    for (const [node, key] of Object.entries(storedKeys())) {
+      if (!nodeKeys[node]) nodeKeys[node] = key;
+      else if (nodeKeys[node] !== key) addKeyOffer({ node, key, amountSats: 0, other: true });
+    }
+    remember = false;
+    save(K.credentials, undefined);
+    save(K.keyOffers, undefined);
+  }
+  save(K.remember, remember);
+  renderKeyOffers();
+}
+
+// Another tab of this app stored a key, or changed "remember".
+window.addEventListener("storage", (e) => {
+  if (e.storageArea !== localStorage) return;
+  if (e.key === K.remember || e.key === null) {
+    remember = load<boolean>(K.remember, false);
+    const box = document.getElementById("remember") as HTMLInputElement | null;
+    if (box) box.checked = remember;
+    const stored = storedKeys();
+    for (const node of Object.keys(nodeKeys)) if (!stored[node]) persistKey(node);
+  }
+  if (e.key === K.credentials || e.key === K.remember) takeStoredKeys();
+});
 
 async function copy(text: string, msg: string): Promise<void> {
   try {
@@ -1555,6 +1641,7 @@ function watchInvoice(inv: PendingInvoice): void {
 
 /** A paid invoice's key: the current one is topped up; a different one is offered, never swapped in. */
 function receiveKey(node: string, key: string | undefined, amountSats: number): void {
+  takeStoredKeys();
   const current = nodeKeys[node];
   if (!key || key === current) {
     toast(`Paid ${amountSats} sat`);
@@ -1567,7 +1654,7 @@ function receiveKey(node: string, key: string | undefined, amountSats: number): 
     if (node !== activeNode) renderSide();
     return;
   }
-  keyOffers.push({ node, key, amountSats });
+  addKeyOffer({ node, key, amountSats });
   renderKeyOffers();
   toast(`A paid invoice (${amountSats} sat) gave a different key than the one in use: choose in Wallet`, 10000);
 }
@@ -1575,23 +1662,25 @@ function receiveKey(node: string, key: string | undefined, amountSats: number): 
 function keyOfferBoxes(): HTMLElement[] {
   return keyOffers.map((o) => {
     const drop = () => {
-      keyOffers = keyOffers.filter((x) => x !== o);
+      dropKeyOffer(o);
       renderKeyOffers();
     };
+    const at = o.node !== activeNode ? ` at ${hostOf(o.node)}` : "";
     return h(
       "div",
       { class: "warnbox" },
       h(
         "p",
         {},
-        `A paid Lightning invoice (${o.amountSats} sat${o.node !== activeNode ? ` at ${hostOf(o.node)}` : ""}) gave a new key, not the key in use. `,
-        "Switching replaces the current key in this tab: copy the current key first if it still holds funds. Dismissing forgets the new key, so copy it first.",
+        o.other
+          ? `Another key${at}, not in use now (it was replaced here or in another tab). Copy it if it may still hold funds: forgetting it deletes it here.`
+          : `A payment (${o.amountSats} sat${at}) gave a new key, not the key in use. If you switch, the current key stays listed here. Keeping the current key forgets the new one, so copy it first.`,
       ),
       h("div", { class: "row" }, h("code", {}, short(o.key, 8))),
       h(
         "div",
         { class: "row" },
-        h("button", { type: "button", onclick: () => copy(o.key, "New key copied") }, "Copy new key"),
+        h("button", { type: "button", onclick: () => copy(o.key, "Key copied") }, o.other ? "Copy this key" : "Copy new key"),
         h(
           "button",
           {
@@ -1599,13 +1688,13 @@ function keyOfferBoxes(): HTMLElement[] {
             onclick: () => {
               if (answerRunning()) return;
               drop();
-              adoptKey(o.node, o.key);
-              toast(fundedKeyNotice("Switched to the new key."), 10000);
+              replaceKey(o.node, o.key);
+              toast(fundedKeyNotice("Switched to the key."), 10000);
             },
           },
-          "Use the new key",
+          o.other ? "Use this key" : "Use the new key",
         ),
-        h("button", { type: "button", class: "secondary", onclick: drop }, "Keep the current key"),
+        h("button", { type: "button", class: "secondary", onclick: drop }, o.other ? "Forget it" : "Keep the current key"),
       ),
     );
   });
@@ -1619,6 +1708,7 @@ async function onLightning(): Promise<void> {
   const amount = Math.trunc(Number($<HTMLInputElement>("ln-amount").value));
   if (!(amount > 0)) return toast("Enter an amount in sats");
   if (invoices.length >= MAX_INVOICES) return toast(`${MAX_INVOICES} invoices are already waiting for payment`);
+  takeStoredKeys();
   const node = activeNode;
   const nodeApi = api;
   const key = credential?.startsWith("sk-") ? credential : undefined;
@@ -1655,6 +1745,7 @@ async function onLightning(): Promise<void> {
 async function onCashu(): Promise<void> {
   const token = $<HTMLTextAreaElement>("cashu").value.trim();
   if (!token.startsWith("cashu")) return toast("Paste a Cashu token (cashuA… / cashuB…)");
+  takeStoredKeys();
   const key = credential;
   const nodeApi = api;
   const node = activeNode;
@@ -1666,9 +1757,10 @@ async function onCashu(): Promise<void> {
         if (node === activeNode) void refreshBalance();
       } else {
         const r = await nodeApi.createKeyFromCashu(token);
+        takeStoredKeys();
         if (nodeKeys[node] && nodeKeys[node] !== r.api_key) {
           // Another key arrived meanwhile: offer this one, do not swap it in.
-          keyOffers.push({ node, key: r.api_key, amountSats: Math.floor((r.balance ?? 0) / 1000) });
+          addKeyOffer({ node, key: r.api_key, amountSats: Math.floor((r.balance ?? 0) / 1000) });
           renderKeyOffers();
         } else {
           adoptKey(node, r.api_key);
@@ -1685,9 +1777,12 @@ async function onCashu(): Promise<void> {
 
 function onPasteKey(): void {
   if (answerRunning()) return;
-  const k = $<HTMLInputElement>("paste-key").value.trim();
+  const field = $<HTMLInputElement>("paste-key");
+  const k = field.value.trim();
   if (!k.startsWith("sk-")) return toast("Expected an sk- key");
-  setCredential(k);
+  field.value = "";
+  replaceKey(activeNode, k);
+  if (keyOffers.some((o) => o.other)) toast("Key changed. The key used before stays listed in the wallet until you forget it.", 8000);
 }
 
 function refundTokenBox(): HTMLElement[] {
@@ -2793,8 +2888,11 @@ window.addEventListener("beforeunload", (e) => {
   // A request in flight is lost with the page and may be charged in full; a
   // wallet operation's answer is a key or a token.
   if (busy || walletOps > 0) return e.preventDefault();
-  const fundedKeyOnlyHere = credential && !remember && balance && balance.balance > 0;
-  if (fundedKeyOnlyHere || refundTokens.some((t) => t.unsaved) || keyOffers.length || invoices.length) e.preventDefault();
+  // A key that only this tab holds, unless the node said it is empty.
+  const stored = storedKeys();
+  const keyOnlyHere = Object.entries(nodeKeys).some(([n, k]) => stored[n] !== k && !(n === activeNode && balance?.balance === 0));
+  const listed = loadList(K.keyOffers);
+  if (keyOnlyHere || refundTokens.some((t) => t.unsaved) || keyOffers.some((o) => !listed.some(sameKey(o))) || invoices.length) e.preventDefault();
 });
 
 testHook();
