@@ -13,6 +13,8 @@ import {
   SessionRejectedError,
   UpstreamImageError,
   NodeProtocolOutdatedError,
+  OfferUnavailableError,
+  ConfidentialError,
   UpgradeRequiredError,
   RequestRefusedError,
   ConnectionDepositError,
@@ -1373,10 +1375,15 @@ function onModelChange(): void {
   save(K.maxTokens, maxTokens());
   client?.prepare(p.id, maxTokens());
   renderEstimate();
-  void client?.pricing(maxTokens()).then((list) => {
-    pricing = list;
-    document.getElementById("costs")?.replaceWith(costsCard());
-  });
+  const asked = client;
+  void asked?.pricing(maxTokens()).then(
+    (list) => {
+      if (asked !== client) return;
+      pricing = list;
+      document.getElementById("costs")?.replaceWith(costsCard());
+    },
+    () => undefined, // the prices shown stay
+  );
 }
 
 // ─── wallet actions ─────────────────────────────────────────────────────────
@@ -2949,16 +2956,49 @@ async function onSendImage(): Promise<void> {
 
 // ─── settings / boot ────────────────────────────────────────────────────────
 
+/** The node URL as typed: `https://` is added when no scheme is given, trailing slashes go. */
+function nodeUrl(typed: string): string {
+  const t = typed.trim().replace(/\/+$/, "");
+  return !t || /^[a-z][a-z0-9+.-]*:\/\//i.test(t) ? t : `https://${t}`;
+}
+
 function onSaveSettings(): void {
   if (answerRunning()) return;
-  settings.node = $<HTMLInputElement>("set-node").value.trim().replace(/\/$/, "");
-  settings.pubkey = $<HTMLInputElement>("set-pubkey").value.trim();
-  settings.trustedHost = $<HTMLInputElement>("set-host").value.trim();
+  const next = {
+    node: nodeUrl($<HTMLInputElement>("set-node").value),
+    pubkey: $<HTMLInputElement>("set-pubkey").value.trim(),
+    trustedHost: $<HTMLInputElement>("set-host").value.trim(),
+  };
+  try {
+    if (!next.node) throw new Error("enter the node's URL");
+    new URL(next.node);
+    // The library's own checks, before anything is saved.
+    createConfidentialClient({ node: next.node, nodePubkeys: [next.pubkey], trustedHosts: [next.trustedHost] }).close();
+  } catch (e) {
+    return toast(`Settings not saved: ${e instanceof Error ? e.message : e}`, 8000);
+  }
+  $<HTMLInputElement>("set-node").value = next.node;
+  Object.assign(settings, next);
   save(K.settings, settings);
   void restart();
 }
 
+/** Counts `restart` calls: what an earlier one still waits for is not this node's. */
+let restarts = 0;
+/** The node could not be reached (not: its offer was refused): worth asking again. */
+let nodeUnreachable = false;
+
+/** Ask again after a failed start: the device was offline, or the node was restarting. */
+function retryNode(): void {
+  if (nodeUnreachable && !busy && document.visibilityState === "visible") void restart();
+}
+window.addEventListener("online", retryNode);
+document.addEventListener("visibilitychange", retryNode);
+setInterval(retryNode, 30_000);
+
 async function restart(): Promise<void> {
+  const run = ++restarts;
+  nodeUnreachable = false;
   // A key belongs to the node that issued it: a new node URL gets its own
   // key (or none), never the previous node's.
   if (settings.node !== activeNode) {
@@ -2981,23 +3021,40 @@ async function restart(): Promise<void> {
   outdatedNode = undefined;
   nextFraming = undefined;
   pricing = [];
-  makeClient();
+  let made = false;
+  try {
+    makeClient();
+    made = true;
+  } catch (e) {
+    client = undefined;
+    offerError = `This node cannot be used: ${e instanceof Error ? e.message : e}. Correct it in the Node panel.`;
+    offerErrorDetail = errorDetail(e);
+  }
   renderStatus();
   renderSide();
+  if (!made) return;
   try {
-    offer = await client!.offer();
-    pricing = await client!.pricing(maxTokens());
+    const o = await client!.offer();
+    if (run !== restarts) return;
+    offer = o;
+    const prices = await client!.pricing(maxTokens());
+    if (run !== restarts) return;
+    pricing = prices;
     void client!.models().then((list) => {
+      if (run !== restarts) return;
       visionModels = imageInputModels(list);
       renderAttach();
     }, () => undefined);
     renderModels();
     renderImageControls();
     void mintInputFees(offerMints()).then((f) => {
+      if (run !== restarts) return;
       mintFees = f;
       renderSide();
     });
   } catch (e) {
+    if (run !== restarts) return;
+    nodeUnreachable = e instanceof OfferUnavailableError || !(e instanceof ConfidentialError);
     offerError = friendlyError(e);
     offerErrorDetail = errorDetail(e);
     if (e instanceof NodeProtocolOutdatedError) outdatedNode = e.nodeVersion;
