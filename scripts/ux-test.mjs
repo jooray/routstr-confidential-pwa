@@ -108,12 +108,40 @@ try {
   const values = await page.$$eval("#verification-body .kv dd", (l) => Math.min(...l.map((d) => d.getBoundingClientRect().width)));
   check("verification values have room to be read", values > 120, `${values}px`);
 
+  // Stop: the rest is hidden, the request runs to its end, the next message waits for it.
+  const last = (p) => p.$$eval(".msg.assistant", (l) => l.at(-1).textContent);
+  await answers(page, { lines: 40, ms: 50 });
+  await send(page, "stop this one");
+  await page.waitForSelector("#stop:not([hidden])");
+  check("Stop takes the place of Send while an answer runs", await page.isHidden("#send"));
+  await page.waitForFunction(() => /Line 5/.test([...document.querySelectorAll(".msg.assistant")].at(-1).textContent));
+  await page.click("#stop");
+  const cut = await last(page);
+  check("Stop says that the answer is still charged", /all of it is charged/.test(cut), cut);
+  check("after Stop the message box is ready", (await page.isVisible("#send")) && (await page.isEnabled("#send")) && (await page.isHidden("#stop")) && (await page.evaluate(() => document.activeElement?.id === "prompt")));
+  await page.waitForTimeout(300);
+  check("the answer does not grow after Stop", (await last(page)) === cut);
+  await page.evaluate(() => document.querySelector("#refund-btn").click());
+  check("no withdrawal while the stopped answer still runs", /still finishing/.test((await page.textContent("#toast")) ?? ""), await page.textContent("#toast"));
+  await page.evaluate(() => (window.sentMessages = undefined));
+  await send(page, "after the stop");
+  await page.waitForTimeout(200);
+  check("the next message waits for the stopped answer", (await page.evaluate(() => window.sentMessages === undefined)) && /Waiting for the model to finish/.test(await last(page)), await last(page));
+  await page.waitForFunction(() => window.sentMessages);
+  const kept = await page.evaluate(() => window.sentMessages.slice(-3).map((m) => m.content));
+  check("the history holds what was shown", kept[0] === "stop this one" && /Line 5/.test(kept[1]) && !/Line 39/.test(kept[1]) && kept[2] === "after the stop", JSON.stringify(kept));
+  await idle(page);
+  await page.click("button:has-text('show the rest')");
+  await page.waitForTimeout(100);
+  check("'show the rest' brings the whole answer", /Line 39/.test(await page.$$eval(".msg.assistant", (l) => l.at(-2).textContent)));
+  check("Stop is gone when the answer is done", (await page.isHidden("#stop")) && (await page.isVisible("#send")));
+
   // A failure: the message can be taken back, and is not sent twice as history.
   await answers(page, { fail: true });
   await send(page, "this one fails");
   await page.waitForSelector(".msg.error");
   await page.click(".msg.error button:has-text('edit and resend')");
-  check("edit and resend: the text is back in the box, the failed pair gone", (await page.inputValue("#prompt")) === "this one fails" && (await page.$$(".msg")).length === 2);
+  check("edit and resend: the text is back in the box, the failed pair gone", (await page.inputValue("#prompt")) === "this one fails" && (await page.$$(".msg")).length === 6);
   await answers(page, { lines: 1, ms: 1 });
   await page.click("#send");
   await idle(page);

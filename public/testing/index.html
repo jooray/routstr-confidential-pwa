@@ -229,6 +229,10 @@ own connection. None of this is merged into upstream Routstr yet, so every step 
 <li>Pick a model, type a message and send it. The line under the model shows what a message costs and how much must be
   <em>available</em>: the node holds the worst case while a request runs, so a model can need more than 500 sats in the
   wallet for a message that costs one. The rest comes back when the answer is settled.</li>
+<li><strong>Stop</strong> hides the rest of a running answer. The model still finishes it in the background and you pay
+  for all of it: closing the connection would cost everything the node holds for the message. When it is done,
+  <em>show the rest</em> brings the hidden part back. A message sent meanwhile waits for it, so that it can use the same
+  connection. To pay less for long answers, lower <em>max tokens</em>.</li>
 </ol>
 
 <h3>Reading the result</h3>
@@ -275,7 +279,7 @@ Opening a connection costs the node real bandwidth before you have sent anything
 <ul>
 <li>The first answer on that connection gives it back. The receipt says so.</li>
 <li>The node keeps it if the connection ends with no answer through your doing: a prepared connection you never
-  used, a message you stopped before it reached the provider, or a failed proof.</li>
+  used, a page you closed before your message reached the provider, or a failed proof.</li>
 <li>You get it back if the node, its sidecar or the provider failed.</li>
 </ul>
 <p>

@@ -500,6 +500,13 @@ let balance: BalanceInfo | undefined;
 /** The last read of the balance failed. */
 let balanceFailed = false;
 let busy = false;
+/**
+ * An answer the reader stopped: hidden, but the model finishes it and its
+ * receipt is still to come. Resolves when that is done.
+ */
+let draining: Promise<void> | undefined;
+/** A request is running, on screen or not. */
+const inFlight = (): boolean => busy || !!draining;
 let selected: Turn | undefined;
 const turns: Turn[] = [];
 /** Images attached to the next message (data URIs, prepared by prepareImage). */
@@ -746,6 +753,7 @@ function layout(): void {
                 }
               },
             }),
+            h("button", { id: "stop", type: "button", hidden: true, title: "Hide the rest of the answer. The model still finishes it, and all of it is charged." }, "Stop"),
             h("button", { class: "primary", id: "send", type: "submit" }, "Send"),
           ),
         ),
@@ -1796,8 +1804,8 @@ function fundedKeyNotice(what: string): string {
  * would close, and an answer already on its way is paid for either way.
  */
 function answerRunning(): boolean {
-  if (busy) toast("Wait for the current answer to finish");
-  return busy;
+  if (inFlight()) toast(busy ? "Wait for the current answer to finish" : "Wait: the model is still finishing the answer you stopped");
+  return inFlight();
 }
 
 /** Use `key` for the current node (kept per node; stored only when "remember" is on). */
@@ -2301,7 +2309,7 @@ const REFUND_WAIT_MS = 30_000;
 
 async function onRefund(): Promise<void> {
   if (!credential) return;
-  if (busy) return toast("Wait for the current request to finish");
+  if (inFlight()) return toast(busy ? "Wait for the current request to finish" : "Wait: the model is still finishing the answer you stopped");
   if (walletOps) return toast("Wait for the current wallet operation to finish");
   if (!confirm("Withdraw the whole balance and empty this key?")) return;
   const ln = $<HTMLInputElement>("refund-ln").value.trim() || undefined;
@@ -2524,6 +2532,8 @@ function showDetails(t: Turn): void {
   panel?.classList.add("flash");
 }
 
+const DRAINING = "Waiting for the model to finish the answer you stopped…";
+
 async function onSend(e: Event): Promise<void> {
   e.preventDefault();
   if (mode === "image") return onSendImage();
@@ -2574,12 +2584,54 @@ async function onSend(e: Event): Promise<void> {
   answer.el.setAttribute("aria-busy", "true");
   answerSize.observe(answer.el);
   answer.meta = meta;
-  const chatProgress = progressLine("chat", meta, "Starting a confidential request…");
-  activeProgress = chatProgress;
+  const chatProgress = progressLine("chat", meta, draining ? DRAINING : "Starting a confidential request…");
   busy = true;
   $<HTMLButtonElement>("send").disabled = true;
+  await draining;
+  activeProgress = chatProgress;
   const t0 = performance.now();
   let stream: ConfidentialStream | undefined;
+  // Stopped by the reader: the rest of the answer is kept aside, not shown.
+  // The request itself runs to its end: the provider has it, and closing the
+  // connection would cost everything the node reserved for it.
+  let stopped = false;
+  let rest = "";
+  let drained: (() => void) | undefined;
+  const stop = () => {
+    stopped = true;
+    view.flush();
+    thinkingDone();
+    // Without any answer the question is not history (as after a failure).
+    if (!answer.content) question.error = "stopped";
+    meta.replaceChildren(h("span", {}, "stopped"), h("span", {}, "the model is finishing the answer in the background; all of it is charged"));
+    draining = new Promise((r) => (drained = r));
+    busy = false;
+    $("stop").hidden = true;
+    $("send").hidden = false;
+    $<HTMLButtonElement>("send").disabled = false;
+    if (!touchKeyboard.matches) $("prompt").focus();
+    announce("Stopped. The model finishes the answer in the background, and all of it is charged.");
+  };
+  /** The part that came after the stop: it is paid for. */
+  const showRest = () =>
+    h(
+      "button",
+      {
+        type: "button",
+        onclick: (e: Event) => {
+          (e.currentTarget as HTMLElement).remove();
+          answer.content += rest;
+          view.set(answer.content);
+          view.flush();
+          question.error = undefined;
+          renderEstimate();
+        },
+      },
+      "show the rest",
+    );
+  const thinkingDone = () => {
+    if (reasoning) thinking.querySelector("summary")!.textContent = `reasoning (${reasoning.length.toLocaleString()} characters)`;
+  };
   try {
     stream = await client.chat.completions.create({
       model: p.id,
@@ -2590,11 +2642,18 @@ async function onSend(e: Event): Promise<void> {
     });
     if (activeProgress === chatProgress) activeProgress = undefined;
     meta.textContent = "streaming (records verified as they decrypt)…";
+    $("stop").onclick = stop;
+    $("stop").hidden = false;
+    $("send").hidden = true;
     for await (const chunk of stream) {
       const choice = chunk.choices?.[0];
       const delta = choice?.delta as { content?: string; reasoning_content?: string; reasoning?: string } | undefined;
       finish = choice?.finish_reason ?? finish;
       const r = delta?.reasoning_content ?? delta?.reasoning;
+      if (stopped) {
+        rest += delta?.content ?? "";
+        continue;
+      }
       if (r) {
         if (!reasoning) thinking.hidden = false;
         reasoning += r;
@@ -2608,9 +2667,11 @@ async function onSend(e: Event): Promise<void> {
         view.set(answer.content);
       }
     }
+    $("stop").hidden = true;
+    $("send").hidden = false;
     view.flush();
-    if (reasoning) thinking.querySelector("summary")!.textContent = `reasoning (${reasoning.length.toLocaleString()} characters)`;
-    if (finish === "length") {
+    thinkingDone();
+    if (finish === "length" && !stopped) {
       body.after(
         h(
           "div",
@@ -2621,7 +2682,7 @@ async function onSend(e: Event): Promise<void> {
         ),
       );
     }
-    meta.textContent = "settling: proofs and receipt…";
+    if (!stopped) meta.textContent = "settling: proofs and receipt…";
     const r = await stream.verification;
     answer.result = r;
     testHook().results.push({
@@ -2656,6 +2717,7 @@ async function onSend(e: Event): Promise<void> {
       question.error = `HTTP ${r.http.status}`;
     }
     meta.replaceChildren(
+      ...(stopped ? [h("span", {}, "stopped")] : []),
       h("span", { class: "check" }, r.http.status >= 400 ? "receipt verified" : "verified"),
       h(
         "span",
@@ -2667,11 +2729,14 @@ async function onSend(e: Event): Promise<void> {
       h("span", {}, `total ${((performance.now() - t0) / 1000).toFixed(1)} s`),
       h("span", {}, usage ? `${usage.prompt_tokens}/${usage.completion_tokens} tok` : ""),
       h("span", {}, formatSats(r.costMsats ?? 0)),
-      ...(r.http.status >= 400 ? [editAgain(question, answer)] : []),
+      ...(r.http.status >= 400 || question.error ? [editAgain(question, answer)] : []),
+      ...(rest ? [showRest()] : []),
       ...answerButtons(answer),
     );
-    announce(r.http.status >= 400 ? "The provider refused the message." : "The answer is complete and verified.");
-    selectTurn(answer);
+    if (stopped) announce("The answer you stopped is settled.");
+    else announce(r.http.status >= 400 ? "The provider refused the message." : "The answer is complete and verified.");
+    // The chat may have been cleared, or the next message sent, since the stop.
+    if (!stopped || turns.at(-1) === answer) selectTurn(answer);
   } catch (err) {
     // Stopped after the request reached the provider: the session still
     // settles, and its receipt says what was charged.
@@ -2702,14 +2767,21 @@ async function onSend(e: Event): Promise<void> {
     }
     meta.replaceChildren(h("span", { class: "cross" }, msg), editAgain(question, answer), ...answerButtons(answer));
     announce(msg);
-    selectTurn(answer);
+    if (!stopped || turns.at(-1) === answer) selectTurn(answer);
   } finally {
     if (activeProgress === chatProgress) activeProgress = undefined;
     answer.el.removeAttribute("aria-busy");
     answerSize.unobserve(answer.el);
     followAnswer();
-    busy = false;
-    $<HTMLButtonElement>("send").disabled = false;
+    if (stopped) {
+      draining = undefined;
+      drained?.();
+    } else {
+      busy = false;
+      $("stop").hidden = true;
+      $("send").hidden = false;
+      $<HTMLButtonElement>("send").disabled = false;
+    }
     void refreshBalance();
     idle();
   }
@@ -3321,7 +3393,7 @@ async function onSendImage(): Promise<void> {
   if (!c) return toast("No image model available");
   if (!meteredOk()) return;
   document.getElementById("gallery-empty")?.remove();
-  const progress = h("div", { class: "meta" }, "starting a confidential session…");
+  const progress = h("div", { class: "meta" }, draining ? DRAINING : "starting a confidential session…");
   const ctrl = new AbortController();
   const fee = offerAbandonFeeMsat(offer!);
   const cancel = h(
@@ -3339,10 +3411,11 @@ async function onSendImage(): Promise<void> {
   );
   const card = h("div", { class: "msg assistant image-pending" }, h("div", {}, prompt), progress, cancel);
   $("gallery").prepend(card);
-  activeProgress = progressLine("images", progress, "starting a confidential session…");
   imageBodySent = false;
   busy = true;
   $<HTMLButtonElement>("send").disabled = true;
+  await draining;
+  activeProgress = progressLine("images", progress, "starting a confidential session…");
   const t0 = performance.now();
   try {
     const out = await client.images.generate(
@@ -3460,7 +3533,7 @@ function applySettings(next: typeof settings): void {
 let restarts = 0;
 /** Ask again after a failed start: the device was offline, or the node was restarting. */
 function retryNode(): void {
-  if (nodeUnreachable && !busy && document.visibilityState === "visible") void restart();
+  if (nodeUnreachable && !inFlight() && document.visibilityState === "visible") void restart();
 }
 window.addEventListener("online", retryNode);
 document.addEventListener("visibilitychange", retryNode);
@@ -3560,7 +3633,7 @@ window.addEventListener("beforeunload", (e) => {
   if (autoReloading || Date.now() - openedWalletAt < 1000) return;
   // A request in flight is lost with the page and may be charged in full; a
   // wallet operation's answer is a key or a token.
-  if (busy || walletOps > 0) return e.preventDefault();
+  if (inFlight() || walletOps > 0) return e.preventDefault();
   // A key that only this tab holds, unless the node said it is empty.
   const stored = storedKeys();
   const keyOnlyHere = Object.entries(nodeKeys).some(([n, k]) => stored[n] !== k && !(n === activeNode && balance?.balance === 0));
@@ -3574,6 +3647,6 @@ restoreTurns();
 renderSide();
 for (const inv of invoices) watchInvoice(inv);
 // Attached images are too large to keep over a reload: an update waits for them.
-setupPwa({ isBusy: () => busy || walletOps > 0 || preparing > 0 || attachments.length > 0 || !!undoClear, toast, beforeReload: stashForReload });
+setupPwa({ isBusy: () => inFlight() || walletOps > 0 || preparing > 0 || attachments.length > 0 || !!undoClear, toast, beforeReload: stashForReload });
 void restart();
 setInterval(() => void refreshBalance(), 60_000);
