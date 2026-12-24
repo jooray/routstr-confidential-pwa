@@ -1030,6 +1030,9 @@ function costsCard(): HTMLElement {
         "You pay the provider-reported usage at those rates",
         sessionFee ? `, plus a session fee of ${formatSats(sessionFee)} once per connection` : "",
         pct ? ` (rates include a ${pct}% confidential surcharge)` : "",
+        Object.values(offer?.price_list ?? {}).some((e) => longPromptRates(e).length)
+          ? ". Some models cost more when a message with its whole chat is very long: above the size the model list names, the higher rates hold for all its tokens"
+          : "",
         ". While a request runs, the node holds its worst case (a prompt filling the model's whole context plus the max tokens",
         abandon || sessionFee ? `, plus the ${formatSats(Math.max(abandon, sessionFee))} fee` : "",
         ") and releases the rest when it settles. Each answer shows its exact cost from the signed receipt.",
@@ -1250,6 +1253,8 @@ function verificationPanel(): HTMLElement {
   const t = r.timings;
   const usage = r.ownUsage?.usage as { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } } | undefined;
   const rates = offer?.price_list[r.model];
+  // The rates the node billed at, as its receipt states them (checked: the cost is within the signed ones).
+  const billed = r.receipt.rates as { in: number; out: number; above?: number } | undefined;
   const fee = offer?.session_fee_msat ?? 0;
   const proofRow = (name: string, label: string) => {
     const x = t.proofs?.[name];
@@ -1348,6 +1353,18 @@ function verificationPanel(): HTMLElement {
               )
             : "—",
         ],
+        ...(billed && (billed.above !== undefined || longPromptRates(rates).length)
+          ? [
+              [
+                "rates",
+                `${ratesText(billed)} per 1M tokens (${
+                  billed.above !== undefined
+                    ? `long prompt: over ${tokenCount(billed.above)} tokens`
+                    : `prompts up to ${tokenCount(longPromptRates(rates)[0]!.above)} tokens`
+                })`,
+              ] as [string, Child],
+            ]
+          : []),
         ["reserved", r.receipt.reserved_msats !== undefined ? formatSats(r.receipt.reserved_msats) : "—"],
         ["balance after", typeof r.receipt.balance_msats === "number" ? formatSats(r.receipt.balance_msats) : "—"],
         ["session fee", r.receipt.session_fee_msat ? `${formatSats(Number(r.receipt.session_fee_msat))} (this connection's first answer)` : "not due (paid once per connection)"],
@@ -1567,6 +1584,24 @@ function renderModels(): void {
   renderAttach();
 }
 
+/** A price entry's rates for long prompts (`tiers`), lowest threshold first; none when one set of rates holds for every prompt. */
+interface LongPromptRates {
+  /** The rates hold for prompts of more tokens than this. */
+  above: number;
+  in: number;
+  out: number;
+}
+function longPromptRates(entry: unknown): LongPromptRates[] {
+  const tiers = (entry as { tiers?: unknown } | undefined)?.tiers;
+  return Array.isArray(tiers) ? (tiers as LongPromptRates[]) : [];
+}
+
+/** 200000 as "200k"; a number that is no round thousand in full. */
+const tokenCount = (n: number): string => (n % 1000 === 0 ? `${(n / 1000).toLocaleString()}k` : n.toLocaleString());
+
+/** Rates in msat per 1000 tokens, as text per million. */
+const ratesText = (r: { in: number; out: number }): string => `${formatSats(r.in * 1000)} in · ${formatSats(r.out * 1000)} out`;
+
 /** The model picker's items, by name, with their rates. */
 function renderModelOptions(want: string): void {
   const sorted = [...pricing].sort((a, b) => (a.name ?? a.id).localeCompare(b.name ?? b.id));
@@ -1578,7 +1613,7 @@ function renderModelOptions(want: string): void {
       id: p.id,
       label: p.name ?? p.id,
       note: [(names.get(p.name ?? p.id) ?? 0) > 1 ? p.id : "", visionModels?.has(p.id) ? "reads images" : ""].filter(Boolean).join(" · "),
-      detail: `${formatSats(p.rates.in * 1000)} in · ${formatSats(p.rates.out * 1000)} out per 1M tokens`,
+      detail: `${ratesText(p.rates)} per 1M tokens${longPromptRates(p.rates)[0] ? ` · more over ${tokenCount(longPromptRates(p.rates)[0]!.above)}` : ""}`,
     })),
     want,
   );
@@ -1602,6 +1637,8 @@ function renderEstimate(): void {
   const images = attachments.length + turns.reduce((n, t) => n + (t.error ? 0 : t.images?.length ?? 0), 0);
   const inTok = roughTokens(prompt) + 20 + images * IMAGE_TOKENS_GUESS;
   const mt = maxTokens();
+  const long = longPromptRates(p.rates);
+  const longNow = long.filter((t) => inTok > t.above).pop();
   const typical = costMsat(p.rates, { prompt_tokens: inTok, completion_tokens: Math.min(mt, 300) }, p.sessionFeeMsat);
   const worst = costMsat(p.rates, { prompt_tokens: inTok, completion_tokens: mt }, p.sessionFeeMsat);
   // The node's reservation for this request (the larger context length at the dearer of the
@@ -1620,12 +1657,14 @@ function renderEstimate(): void {
     `≈ ${formatSats(typical)} per message` +
       (need !== undefined ? ` · needs ${formatSats(need)} available${short ? `, you have ${formatSats(have)}` : ""}` : "") +
       (p.sessionFeeMsat ? ` · session fee ${formatSats(p.sessionFeeMsat)} once per connection` : "") +
-      (p.rateSurchargePct ? ` · rates incl. ${p.rateSurchargePct}% surcharge` : ""),
+      (p.rateSurchargePct ? ` · rates incl. ${p.rateSurchargePct}% surcharge` : "") +
+      (longNow ? ` · this chat is over ${tokenCount(longNow.above)} tokens, so it costs more: ${ratesText(longNow)} per 1M` : ""),
     h(
       "span",
       { class: "est-more" },
       ` · at most ${formatSats(worst)} at ${mt} tokens` +
-        (resv !== undefined ? ` · ${formatSats(resv)} held while it runs${deposit ? ` + ${formatSats(deposit)} deposit for a new connection` : ""}, unused part returned` : ""),
+        (resv !== undefined ? ` · ${formatSats(resv)} held while it runs${deposit ? ` + ${formatSats(deposit)} deposit for a new connection` : ""}, unused part returned` : "") +
+        (long.length && !longNow ? ` · ${long.map((t) => `messages over ${tokenCount(t.above)} tokens: ${ratesText(t)} per 1M`).join(" · ")}` : ""),
     ),
   );
   el.classList.toggle("short", short);
@@ -2903,7 +2942,10 @@ function friendlyError(err: unknown): string {
       return "The node forwards to a provider you have not marked as trusted. Nothing was sent or charged. Change \"Trusted provider host\" in the Node panel only if you trust that provider.";
     case "session_protocol":
       return `The node did not follow the protocol, so the app stopped. ${moneyNote(err)} Try again; if it repeats, use another node.`;
+    case "upstream_lost":
+      return "The provider's connection broke before the answer was complete. The provider had your whole message, so the node charges the full amount it held for it (your balance will show it). It is not sent again automatically.";
     case "session_rejected":
+      if ((err as { nodeCode?: unknown }).nodeCode === "node_stopping") return "The node is restarting. Nothing was charged. Wait a minute and send your message again.";
       if (status === 402) return "Not enough balance for this message. Top up, or lower max tokens. Nothing was charged.";
       if (status === 429) return "The node already holds too many connections for your address (other tabs or devices on the same network). Close them or wait a few minutes. Nothing was charged.";
       if (status === 409) return "The node changed its prices or fees. Reload the page to accept the new ones. Nothing was charged.";

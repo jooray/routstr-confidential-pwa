@@ -1,7 +1,7 @@
 // Money, keys and messages are not lost, in a real browser against fake nodes:
 // a running answer is not cut off, keys of two tabs and replaced keys stay,
 // withdrawn tokens and Lightning invoices survive, a message that got no
-// answer is not sent again, and the app recovers from an unreachable node and
+// answer is not sent again, the higher price of a long prompt is said, and the app recovers from an unreachable node and
 // from wrong settings. Nothing leaves the machine.
 //   node scripts/regression-test.mjs [name...]   (build first: VITE_TEST_HOOKS=1 npm run build)
 import { chromium } from "playwright";
@@ -44,9 +44,12 @@ const body = {
   mints: ["https://mint.test"],
   capabilities: ["chat"],
 };
-const payload = JSON.stringify(body);
-const sig = Buffer.from(schnorr.sign(sha256(new TextEncoder().encode(payload)), sk)).toString("hex");
-const offer = { ...body, sig, sig_payload: payload };
+const signOffer = (body) => {
+  const payload = JSON.stringify(body);
+  const sig = Buffer.from(schnorr.sign(sha256(new TextEncoder().encode(payload)), sk)).toString("hex");
+  return { ...body, sig, sig_payload: payload };
+};
+const offer = signOffer(body);
 
 const PORT = 4182;
 const server = await serveDist(PORT);
@@ -95,7 +98,7 @@ async function open({ remember = true, key = KEY_A, context, load = true, ready 
     if (p === "/v1/confidential/offer") {
       const fails = s.offerFails;
       if (s.offerDelay[origin]) await wait(s.offerDelay[origin]);
-      return fails ? route.abort() : json(offer);
+      return fails ? route.abort() : json(s.offer ?? offer);
     }
     if (p === "/v1/models") return json({ data: [{ id: "deepseek-v4-flash-0731", name: "DeepSeek V4 Flash", context_length: 4_000_000 }] });
     if (p === "/v1/balance/info") {
@@ -467,6 +470,51 @@ const tests = {
     await s.page.click("button:text-is('Apply')");
     await wait(800);
     check("a typed amount stays", (await amount()) === "123", await amount());
+  },
+  async longPrompts() {
+    const id = "deepseek-v4-flash-0731";
+    const tier = { above: 200_000, in: 320, cached_in: 68, cache_write: 320, out: 640 };
+    const s = await open({
+      before: (s) => {
+        s.offer = signOffer({ ...body, context_lengths: { [id]: 1_000_000 }, price_list: { [id]: { ...body.price_list[id], cache_write: 160, tiers: [tier] } } });
+      },
+    });
+    const est = () => text(s, "#estimate");
+    check("long prompts: the line under the model names the size and the rates", /messages over 200k tokens: 320 sat in · 640 sat out per 1M/.test(await est()), await est());
+    await s.page.click("#model");
+    check("long prompts: the model list says from which size it costs more", /160 sat in · 320 sat out per 1M tokens · more over 200k/.test(await text(s, ".combo-list li")), await text(s, ".combo-list li"));
+    await s.page.keyboard.press("Escape");
+    await s.unfold();
+    check("long prompts: explained with the prices", /higher rates hold for all its tokens/.test(await text(s, "#side")));
+    for (const [n, rates, want] of [
+      [250_000, tier, /320 sat in · 640 sat out per 1M tokens \(long prompt: over 200k tokens\)/],
+      [1000, { in: 160, cached_in: 34, cache_write: 160, out: 320 }, /160 sat in · 320 sat out per 1M tokens \(prompts up to 200k tokens\)/],
+    ]) {
+      await s.page.evaluate(
+        ({ n, rates }) => {
+          const usage = { prompt_tokens: n, completion_tokens: 100, total_tokens: n + 100 };
+          window.__rc.client().chat.completions.create = async (b) => ({
+            verification: Promise.resolve({
+              framing: "2", n: 1, sid: "abcdef0123456789", connection: "new", model: b.model, http: { status: 200, headers: {} },
+              ownUsage: { usage }, receipt: { rates, usage }, receiptJson: "{}", receiptSig: "00", receiptSigOk: true, attestationSigOk: true,
+              usageMatch: true, costWithinOffer: true, costMsats: 100, deposit: { msat: 0 }, bytes: { sent: 1, recv: 1 }, timings: { spans: [] }, ttftMs: 1, totalMs: 2,
+            }),
+            async *[Symbol.asyncIterator]() {
+              yield { choices: [{ delta: { content: "an answer" } }] };
+            },
+          });
+        },
+        { n, rates },
+      );
+      await s.send("a question");
+      await s.page.click("#messages .msg.assistant:last-child .meta button:has-text('details')");
+      const panel = await text(s, "#verification-body");
+      check(`long prompts: the receipt of ${n} tokens says which rates applied`, want.test(panel), panel.slice(0, 1500));
+    }
+    await s.page.fill("#prompt", "word ".repeat(200_000));
+    await s.page.dispatchEvent("#prompt", "input");
+    await wait(600);
+    check("long prompts: a chat over the size says that it costs more", /this chat is over 200k tokens, so it costs more: 320 sat in/.test(await est()), await est());
   },
   async undo() {
     const s = await open();

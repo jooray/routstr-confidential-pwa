@@ -165,7 +165,7 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; min-height: 0
   box-shadow: var(--shadow); }
 .combo-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; padding: 7px 12px; cursor: pointer; font-size: 14px; }
 .combo-list li .note, .combo-list li .detail { color: var(--muted); font-size: 12px; font-weight: 400; }
-.combo-list li .detail { margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.combo-list li .detail { margin-left: auto; font-variant-numeric: tabular-nums; }
 .combo-list li.current { font-weight: 600; }
 .combo-list li:hover { background: var(--hover); }
 .combo-list li.active { background: var(--accent-soft); }

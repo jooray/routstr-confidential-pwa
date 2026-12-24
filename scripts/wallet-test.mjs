@@ -301,6 +301,10 @@ const sample = await page.evaluate(() => ({
 }));
 check("receipt failure: says not to trust the answer", /Do not trust/.test(sample.receipt), sample.receipt);
 check("timeout after release: may be charged", /may be charged/.test(sample.timeoutReached) && /not charged/.test(sample.timeoutNot), JSON.stringify(sample));
+const stopping = await page.evaluate(() => window.__rc.friendlyError("session_rejected", "the node is stopping", { nodeCode: "node_stopping", status: 503, mayHaveReachedProvider: true }));
+check("node restarting: nothing was charged", /restarting\. Nothing was charged/.test(stopping), stopping);
+const lost = await page.evaluate(() => window.__rc.friendlyError("upstream_lost", "lost", { mayHaveReachedProvider: true }));
+check("provider connection lost: charged in full, not sent again", /charges the full amount/.test(lost) && /not sent again/.test(lost), lost);
 check("node unreachable: what to do", /Cannot reach the node/.test(sample.unreachable), sample.unreachable);
 
 // A deposit outcome the library flags: a notice in the wallet, until dismissed.
